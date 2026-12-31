@@ -19,6 +19,7 @@ object Tlv8 {
     const val TAG_ERROR = 0x07
     const val TAG_SIGNATURE = 0x0A
     const val TAG_CERTIFICATE = 0x09
+    const val TAG_FLAGS = 0x13
 
     fun encode(items: List<Pair<Int, ByteArray>>): ByteArray {
         val out = ByteArrayOutputStream()

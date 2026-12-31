@@ -354,4 +354,16 @@ class CarPlaySessionTest {
         receiver.endSession()
         withTimeout(5_000) { running.await() }
     }
+
+    @Test
+    fun `falls back from X-Apple-HKP 2 to 3 when head unit returns 403`() = runBlocking {
+        receiver.requiredHkp = "3"
+        val delegate = Delegate()
+        val running = async(Dispatchers.Default) { session(delegate).run("127.0.0.1", receiver.port) }
+        val (display, _) = withTimeout(10_000) { delegate.ready.await() }
+        assertEquals(1280 to 720, display.widthPixels to display.heightPixels)
+
+        receiver.endSession()
+        withTimeout(5_000) { running.await() }
+    }
 }

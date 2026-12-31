@@ -55,6 +55,8 @@ class MockReceiver(private val setupCode: String = "3939") : AutoCloseable {
     @Volatile var acceptIap2Tunnel: Boolean = false
     /** When true, omits displays/hid/audio from unauthenticated GET /info (matches BMW/Mini EntryEVO). */
     @Volatile var omitDisplaysBeforeAuth: Boolean = false
+    /** When non-null, rejects /pair-setup and /pair-verify with 403 unless X-Apple-HKP matches. */
+    @Volatile var requiredHkp: String? = null
     val iap2TunnelAuthenticated = LinkedBlockingQueue<Boolean>()
 
     private val server = ServerSocket(0, 5, InetAddress.getLoopbackAddress())
@@ -104,6 +106,13 @@ class MockReceiver(private val setupCode: String = "3939") : AutoCloseable {
                 plain = plain.copyOfRange(used, plain.size)
                 val path = "/" + request.uri.substringAfter("://").substringAfter('/')
                 requests.add("${request.method} ${if (request.method in setOf("GET", "POST")) path else ""}".trim() + if (cipher == null) " (clear)" else "")
+                val hkpRequired = requiredHkp
+                val actualHkp = request.headers.entries.firstOrNull { it.key.equals("X-Apple-HKP", ignoreCase = true) }?.value
+                if (hkpRequired != null && (path == "/pair-setup" || path == "/pair-verify") && actualHkp != hkpRequired) {
+                    val forbidden = "RTSP/1.0 403 Forbidden\r\nCSeq: ${request.cSeq}\r\nContent-Length: 0\r\n\r\n".toByteArray()
+                    socket.getOutputStream().write(cipher?.encrypt(forbidden) ?: forbidden)
+                    continue
+                }
                 val body = when {
                     path == "/info" -> BplistEncoder.encode(info(authenticated = cipher != null))
                     path == "/pair-setup" -> pairing.setup(Tlv8.decode(request.body))

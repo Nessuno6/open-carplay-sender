@@ -14,8 +14,12 @@ class PairSetupSession(private val identity: ControllerIdentity, setupCode: Stri
     private val srp = SrpClient(setupCode)
     private lateinit var encryptionKey: ByteArray
 
-    fun buildM1(): ByteArray = Tlv8.encode(
-        listOf(Tlv8.TAG_STATE to byteArrayOf(1), Tlv8.TAG_METHOD to byteArrayOf(0))
+    fun buildM1(method: Int = 0, flags: ByteArray? = null): ByteArray = Tlv8.encode(
+        buildList {
+            add(Tlv8.TAG_STATE to byteArrayOf(1))
+            add(Tlv8.TAG_METHOD to byteArrayOf(method.toByte()))
+            if (flags != null) add(Tlv8.TAG_FLAGS to flags)
+        }
     )
 
     fun processM2AndBuildM3(m2: ByteArray): ByteArray {

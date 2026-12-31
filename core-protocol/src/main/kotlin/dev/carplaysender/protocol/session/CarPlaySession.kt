@@ -147,39 +147,106 @@ class CarPlaySession(
         // A key vouched for by a trusted channel replaces an older record, e.g. after a factory reset.
         val stored = pairings.find(storeKey)?.takeIf { expectedKey == null || it.ed25519PublicKey.contentEquals(expectedKey) }
         stored?.let { known ->
-            pairVerify(rtsp, known, info.name)?.let { return it }
+            for (hkp in listOf(2, 3)) {
+                try {
+                    pairVerify(rtsp, known, info.name, hkp)?.let { return it }
+                    break
+                } catch (e: RtspStatusException) {
+                    if (e.status != 403 && e.status != 400) throw e
+                }
+            }
             log.info("PAIR", "Head unit forgot this phone; pairing again")
         }
-        val accessory = pairSetup(rtsp)
+        val (accessory, hkp) = pairSetup(rtsp)
         // Even if it forgot us, it must still be the same unit; otherwise this is a different device.
         val required = expectedKey ?: stored?.ed25519PublicKey
         if (required != null && !required.contentEquals(accessory.ed25519PublicKey)) {
             throw ReceiverIdentityChangedException(info.name, IOException("Different long-term key"))
         }
-        val keys = pairVerify(rtsp, accessory, info.name) ?: throw IOException("Head unit rejected a fresh pairing")
+        val keys = pairVerify(rtsp, accessory, info.name, hkp) ?: throw IOException("Head unit rejected a fresh pairing")
         pairings.save(storeKey, accessory)
         return keys
     }
 
-    private suspend fun pairSetup(rtsp: RtspClient): AccessoryIdentity {
+    private fun pairingHeaders(hkp: Int, includePd: Boolean = false): Map<String, String> = buildMap {
+        put("X-Apple-HKP", hkp.toString())
+        if (includePd) put("X-Apple-PD", "1")
+        if (sender.name.isNotBlank()) put("X-Apple-Client-Name", sender.name)
+        val rawId = sender.deviceId.replace(":", "")
+        if (rawId.isNotEmpty()) put("X-Apple-Device-ID", "0x$rawId")
+    }
+
+    private suspend fun pairSetup(rtsp: RtspClient): Pair<AccessoryIdentity, Int> {
         val setup = PairSetupSession(identity)
-        suspend fun step(name: String, body: ByteArray): ByteArray {
+        suspend fun step(name: String, body: ByteArray, hkp: Int): ByteArray {
             onStage(SessionStage.Pairing(AuthMethod.HAP_PAIR_VERIFY, "Pair-Setup $name"))
-            return rtsp.request("POST", "/pair-setup", body = body, contentType = RtspClient.PAIRING).body
-                .also { logTlv("Pair-Setup $name reply", it) }
+            return rtsp.request(
+                "POST",
+                "/pair-setup",
+                body = body,
+                contentType = RtspClient.PAIRING,
+                extraHeaders = pairingHeaders(hkp)
+            ).body.also { logTlv("Pair-Setup $name reply (HKP=$hkp)", it) }
         }
-        val m2 = step("M1", setup.buildM1())
-        val m4 = step("M3", setup.processM2AndBuildM3(m2))
-        val m6 = step("M5", setup.processM4AndBuildM5(m4))
-        return setup.finishM6(m6).also { log.info("PAIR", "Paired with accessory ${it.id}") }
+
+        // Head units differ on which X-Apple-HKP mode they accept for /pair-setup:
+        // CarPlay/MFi units commonly expect HKP=2 (or 3), and reject requests without X-Apple-HKP with 403.
+        data class M1Variant(val hkp: Int, val method: Int, val flags: ByteArray? = null, val label: String)
+        val variants = listOf(
+            M1Variant(hkp = 2, method = 0, label = "HKP=2"),
+            M1Variant(hkp = 3, method = 0, label = "HKP=3"),
+            M1Variant(hkp = 2, method = 1, label = "HKP=2/auth"),
+            M1Variant(hkp = 4, method = 0, flags = byteArrayOf(0x10, 0x00, 0x00, 0x00), label = "HKP=4/transient")
+        )
+        var chosenHkp = 2
+        var m2: ByteArray? = null
+        var lastStatusError: RtspStatusException? = null
+        for (variant in variants) {
+            try {
+                log.info("PAIR", "Trying Pair-Setup M1 (${variant.label})")
+                m2 = step("M1", setup.buildM1(variant.method, variant.flags), variant.hkp)
+                chosenHkp = variant.hkp
+                break
+            } catch (e: RtspStatusException) {
+                lastStatusError = e
+                if (e.status != 403 && e.status != 400 && e.status != 470) throw e
+            }
+        }
+        val m2Reply = m2 ?: run {
+            // Diagnostic probe: check whether the head unit accepts direct /pair-verify instead of /pair-setup.
+            runCatching {
+                val probe = PairVerifySession(identity.id, identity.ed25519, verifyAccessorySignature = false)
+                val reply = rtsp.request(
+                    "POST",
+                    "/pair-verify",
+                    body = probe.buildM1(),
+                    contentType = RtspClient.PAIRING,
+                    extraHeaders = pairingHeaders(hkp = 2, includePd = true)
+                ).body
+                logTlv("Direct Pair-Verify M1 probe reply", reply)
+            }.onFailure { err ->
+                log.info("PAIR", "Direct Pair-Verify M1 probe: ${err.message}")
+            }
+            throw lastStatusError!!
+        }
+
+        val m4 = step("M3", setup.processM2AndBuildM3(m2Reply), chosenHkp)
+        val m6 = step("M5", setup.processM4AndBuildM5(m4), chosenHkp)
+        return setup.finishM6(m6).also { log.info("PAIR", "Paired with accessory ${it.id} (HKP=$chosenHkp)") } to chosenHkp
     }
 
     /** Returns null if the head unit does not know this controller. */
-    private suspend fun pairVerify(rtsp: RtspClient, accessory: AccessoryIdentity, name: String): HapSessionKeys? {
+    private suspend fun pairVerify(rtsp: RtspClient, accessory: AccessoryIdentity, name: String, hkp: Int): HapSessionKeys? {
         val verify = PairVerifySession(identity.id, identity.ed25519, true, accessory.ed25519PublicKey)
         suspend fun step(label: String, body: ByteArray): ByteArray? {
             onStage(SessionStage.Pairing(AuthMethod.HAP_PAIR_VERIFY, "Pair-Verify $label"))
-            val answer = rtsp.request("POST", "/pair-verify", body = body, contentType = RtspClient.PAIRING).body
+            val answer = rtsp.request(
+                "POST",
+                "/pair-verify",
+                body = body,
+                contentType = RtspClient.PAIRING,
+                extraHeaders = pairingHeaders(hkp, includePd = true)
+            ).body
             logTlv("Pair-Verify $label reply", answer)
             return answer.takeIf { Tlv8.decode(it)[Tlv8.TAG_ERROR] == null }
         }

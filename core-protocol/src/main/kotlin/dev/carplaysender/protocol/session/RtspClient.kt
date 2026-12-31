@@ -65,6 +65,7 @@ class RtspClient(
         plist: PlistValue? = null,
         body: ByteArray = plist?.let(BplistEncoder::encode) ?: ByteArray(0),
         contentType: String? = if (plist != null) PLIST else null,
+        extraHeaders: Map<String, String> = emptyMap(),
         quiet: Boolean = false,
         timeoutMs: Long = this.timeoutMs
     ): RtspResponse = mutex.withLock {
@@ -72,6 +73,7 @@ class RtspClient(
         val headers = buildMap {
             put("User-Agent", USER_AGENT)
             if (contentType != null) put("Content-Type", contentType)
+            putAll(extraHeaders)
         }
         val uri = if (path == "*") path else "rtsp://$host$path"
         val wire = RtspRequest(method, uri, seq, headers, body).encode()
@@ -88,7 +90,7 @@ class RtspClient(
             if (!quiet) log.rx("RTSP", "${response.statusCode} ${response.reasonPhrase} #$seq (${response.body.size} B)")
             if (response.statusCode !in 200..299) {
                 if (!quiet) {
-                    val ct = response.headers["content-type"]?.let { " ct=$it" }.orEmpty()
+                    val ct = response.header("Content-Type")?.let { " ct=$it" }.orEmpty()
                     val preview = if (response.body.isNotEmpty()) {
                         val slice = response.body.copyOf(minOf(response.body.size, 64))
                         " body=${slice.joinToString(" ") { "%02X".format(it) }}"
