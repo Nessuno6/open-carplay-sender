@@ -76,4 +76,7 @@ interface ICarDisplayService {
 
     /** Atomically moves a freeform window to the top of the display Z-order and sets its bounds. */
     boolean raiseAndResize(int displayId, int taskId, in Rect bounds) = 16;
+
+    /** Returns the phone's real hardware Bluetooth MAC address (XX:XX:XX:XX:XX:XX), or null if unavailable. */
+    @nullable String bluetoothAddress() = 17;
 }

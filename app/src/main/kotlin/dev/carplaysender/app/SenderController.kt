@@ -33,6 +33,7 @@ import dev.carplaysender.shizuku.ShizukuDisplaySource
 import dev.carplaysender.shizuku.ShizukuState
 import dev.carplaysender.transport.BluetoothServiceHost
 import dev.carplaysender.transport.CarNetwork
+import dev.carplaysender.transport.CarPlayCtrlAdvertiser
 import dev.carplaysender.transport.LastConnectedVehicle
 import dev.carplaysender.transport.ScreenEncoder
 import dev.carplaysender.transport.SenderStore
@@ -82,10 +83,12 @@ class SenderController(
     private val _stage = MutableStateFlow<SessionStage>(SessionStage.Idle)
     private val _log = MutableStateFlow<List<ProtocolLogEntry>>(diagnostics?.loadRecentEntries().orEmpty())
     private val _listenOnlyBluetooth = MutableStateFlow(store.listenOnlyBluetooth)
+    private val _phoneBluetoothAddress = MutableStateFlow(store.phoneBluetoothAddress)
     private val _lastVehicle = MutableStateFlow(store.lastConnectedVehicle)
     val stage: StateFlow<SessionStage> = _stage.asStateFlow()
     val log: StateFlow<List<ProtocolLogEntry>> = _log.asStateFlow()
     val listenOnlyBluetooth: StateFlow<Boolean> = _listenOnlyBluetooth.asStateFlow()
+    val phoneBluetoothAddress: StateFlow<String?> = _phoneBluetoothAddress.asStateFlow()
     val lastVehicle: StateFlow<LastConnectedVehicle?> = _lastVehicle.asStateFlow()
     val target = MutableStateFlow<Target?>(null)
 
@@ -106,6 +109,65 @@ class SenderController(
     fun setListenOnlyBluetooth(enabled: Boolean) {
         store.listenOnlyBluetooth = enabled
         _listenOnlyBluetooth.value = enabled
+    }
+
+    /** Saves or clears the phone's real hardware Bluetooth MAC address. Returns true if valid/cleared. */
+    fun setPhoneBluetoothAddress(raw: String): Boolean {
+        if (raw.isBlank()) {
+            store.phoneBluetoothAddress = null
+            _phoneBluetoothAddress.value = null
+            protocolLog.info("BT", "Cleared saved phone Bluetooth address")
+            return true
+        }
+        val normalized = SenderStore.normalizeBluetoothMac(raw) ?: return false
+        store.phoneBluetoothAddress = normalized
+        _phoneBluetoothAddress.value = normalized
+        protocolLog.info("BT", "Saved phone Bluetooth address: $normalized")
+        return true
+    }
+
+    /**
+     * Resolves the phone's real hardware Bluetooth MAC for `_carplay-ctrl._tcp` TXT `id=`,
+     * trying saved Settings value -> Settings.Secure -> Shizuku shell -> fallback `store.deviceId`.
+     */
+    private suspend fun resolvePhoneBluetoothAddress(): Pair<String, Boolean> {
+        store.phoneBluetoothAddress?.let { return it to true }
+
+        val fromSecure = runCatching {
+            Settings.Secure.getString(context.contentResolver, "bluetooth_address")
+        }.getOrNull()?.let(SenderStore::normalizeBluetoothMac)
+        if (fromSecure != null) {
+            store.phoneBluetoothAddress = fromSecure
+            _phoneBluetoothAddress.value = fromSecure
+            protocolLog.info("BT", "Detected phone Bluetooth address via system settings: $fromSecure")
+            return fromSecure to true
+        }
+
+        val fromShizuku = runCatching {
+            val existing = (shizuku.state.value as? ShizukuState.Ready)?.service
+            val mac = if (existing != null) {
+                existing.bluetoothAddress()
+            } else {
+                withContext(NonCancellable + Dispatchers.Main) { shizuku.open() }
+                try {
+                    val ready = withTimeoutOrNull(1_500L) {
+                        shizuku.state.first { it is ShizukuState.Ready } as ShizukuState.Ready
+                    }
+                    ready?.service?.bluetoothAddress()
+                } finally {
+                    withContext(NonCancellable + Dispatchers.Main) { shizuku.close() }
+                }
+            }
+            SenderStore.normalizeBluetoothMac(mac)
+        }.getOrNull()
+        if (fromShizuku != null) {
+            store.phoneBluetoothAddress = fromShizuku
+            _phoneBluetoothAddress.value = fromShizuku
+            protocolLog.info("BT", "Auto-detected phone Bluetooth address via Shizuku: $fromShizuku")
+            return fromShizuku to true
+        }
+
+        return store.deviceId to false
     }
 
     fun forgetHeadUnits() {
@@ -212,7 +274,7 @@ class SenderController(
         val network = CarNetwork(context, protocolLog)
         try {
             _stage.value = SessionStage.BluetoothIap2("Setting up with $unitName")
-            val bootstrap = Iap2Bootstrap(link, protocolLog)
+            val bootstrap = Iap2Bootstrap(link, store.identity.id, protocolLog)
             val initial = bootstrap.negotiateWifi()
             coroutineScope {
                 val service = launch {
@@ -234,8 +296,9 @@ class SenderController(
                 _stage.value = SessionStage.WifiHandoff(wifi.ssid)
                 network.connectToCarAp(wifi)
 
+                val (btMac, btMacIsReal) = resolvePhoneBluetoothAddress()
                 val vehicle = LastConnectedVehicle(LastConnectedVehicle.Kind.BLUETOOTH, unitName, btAddress)
-                connectOverCarWifi(network, bootstrap, vehicle)
+                connectOverCarWifi(network, bootstrap, vehicle, btMac, btMacIsReal)
                 service.cancel()
             }
         } finally {
@@ -254,65 +317,111 @@ class SenderController(
     private suspend fun connectOverCarWifi(
         network: CarNetwork,
         bootstrap: Iap2Bootstrap,
-        vehicle: LastConnectedVehicle
+        vehicle: LastConnectedVehicle,
+        phoneBtMac: String,
+        phoneBtMacIsReal: Boolean
     ) {
-        var mdnsServices = if (bootstrap.startSession.value?.hosts?.isNotEmpty() == true) {
-            emptyList()
-        } else {
-            network.discoverServices(MDNS_INITIAL_MS)
-        }
+        val passiveAirPlay = java.util.concurrent.CopyOnWriteArrayList<MdnsProbe.ResolvedService>()
+        val ctrlAdvertiser: CarPlayCtrlAdvertiser? = runCatching {
+            network.startCarPlayCtrlAdvertiser(
+                instanceName = deviceName(),
+                bluetoothId = phoneBtMac,
+                bluetoothIdIsReal = phoneBtMacIsReal,
+                onAirPlayService = { svc ->
+                    if (passiveAirPlay.none { it.host == svc.host && it.port == svc.port }) {
+                        passiveAirPlay += svc
+                        protocolLog.rx("MDNS", "CTRL-MDNS AirPlay: '${svc.instanceName}' -> ${svc.host}:${svc.port}")
+                    }
+                }
+            )
+        }.onFailure { t ->
+            protocolLog.info("CTRL", "Could not start _carplay-ctrl._tcp advertiser: ${t.javaClass.simpleName}: ${t.message}")
+        }.getOrNull()
 
-        var lastError: IOException? = null
-        val deadline = System.currentTimeMillis() + WIFI_CONNECT_WINDOW_MS
-        var scannedExtraPorts = false
-        var extraOpenPorts = emptyList<Int>()
-        var round = 0
-        while (true) {
-            round++
-            val startInfo = bootstrap.startSession.value
-            val candidates = buildCandidates(startInfo, mdnsServices, network.gatewayHost, network.localHost(), extraOpenPorts)
-            if (candidates.isEmpty()) throw IOException("Head unit sent no usable address")
+        try {
+            var mdnsServices = if (bootstrap.startSession.value?.hosts?.isNotEmpty() == true) {
+                emptyList()
+            } else {
+                network.discoverServices(MDNS_INITIAL_MS)
+            }
 
-            for (candidate in candidates) {
-                protocolLog.info("SESSION", "Connecting to ${candidate.host}:${candidate.port} (${candidate.source})")
-                try {
-                    session(
-                        network = network,
-                        host = candidate.host,
-                        port = candidate.port,
-                        expectedKey = startInfo?.publicKey,
-                        vehicle = vehicle
-                    )
-                    return
-                } catch (e: ConnectException) {
-                    lastError = e
-                    protocolLog.info("SESSION", "${candidate.host}:${candidate.port} refused (${e.message})")
-                } catch (e: SocketTimeoutException) {
-                    if (_stage.value !is SessionStage.WifiHandoff) throw e
-                    lastError = e
-                    protocolLog.info("SESSION", "${candidate.host}:${candidate.port} timed out")
+            var lastError: IOException? = null
+            val deadline = System.currentTimeMillis() + WIFI_CONNECT_WINDOW_MS
+            var scannedExtraPorts = false
+            var scannedAfterInvitation = false
+            var extraOpenPorts = emptyList<Int>()
+            var lastHandledInvitation: dev.carplaysender.transport.CtrlInvitation? = null
+
+            while (true) {
+                val startInfo = bootstrap.startSession.value
+                val invitation = ctrlAdvertiser?.invitation?.value
+                if (invitation != null && invitation != lastHandledInvitation) {
+                    lastHandledInvitation = invitation
+                    protocolLog.info("CTRL", "Head unit ${invitation.remoteHost} sent invitation; probing AirPlay immediately")
+                    val fresh = network.discoverServices(1_500L)
+                    if (fresh.isNotEmpty()) mdnsServices = fresh
+                    if (!scannedAfterInvitation) {
+                        scannedAfterInvitation = true
+                        val open = network.probeOpenTcpPorts(invitation.remoteHost, EXTRA_SCAN_PORTS)
+                        protocolLog.info("WIFI", "Post-invite port scan on ${invitation.remoteHost} -> open=${if (open.isEmpty()) "none" else open.joinToString(",")}")
+                        if (open.isNotEmpty()) extraOpenPorts = open
+                    }
+                }
+
+                val combinedMdns = (mdnsServices + passiveAirPlay).distinctBy { "${it.serviceType}|${it.host}:${it.port}" }
+                val candidates = buildCandidates(startInfo, combinedMdns, invitation?.remoteHost ?: network.gatewayHost, network.localHost(), extraOpenPorts)
+                if (candidates.isEmpty()) throw IOException("Head unit sent no usable address")
+
+                for (candidate in candidates) {
+                    protocolLog.info("SESSION", "Connecting to ${candidate.host}:${candidate.port} (${candidate.source})")
+                    try {
+                        session(
+                            network = network,
+                            host = candidate.host,
+                            port = candidate.port,
+                            expectedKey = startInfo?.publicKey,
+                            vehicle = vehicle
+                        )
+                        return
+                    } catch (e: ConnectException) {
+                        lastError = e
+                        protocolLog.info("SESSION", "${candidate.host}:${candidate.port} refused (${e.message})")
+                    } catch (e: SocketTimeoutException) {
+                        if (_stage.value !is SessionStage.WifiHandoff) throw e
+                        lastError = e
+                        protocolLog.info("SESSION", "${candidate.host}:${candidate.port} timed out")
+                    }
+                }
+
+                // If standard ports refused and mDNS found nothing, scan common CarPlay/AirPlay/OEM ports once.
+                val gw = invitation?.remoteHost ?: network.gatewayHost
+                if (!scannedExtraPorts && gw != null && combinedMdns.isEmpty() && bootstrap.startSession.value == null) {
+                    scannedExtraPorts = true
+                    val open = network.probeOpenTcpPorts(gw, EXTRA_SCAN_PORTS)
+                    protocolLog.info("WIFI", "Port scan on $gw -> open=${if (open.isEmpty()) "none" else open.joinToString(",")}")
+                    extraOpenPorts = open
+                    if (open.isNotEmpty()) continue
+                }
+
+                val remaining = deadline - System.currentTimeMillis()
+                if (remaining <= 0L) {
+                    throw lastError ?: IOException("Could not reach CarPlay service on the head unit's Wi-Fi")
+                }
+                if (combinedMdns.isEmpty() && bootstrap.startSession.value == null) {
+                    val waitMs = minOf(MDNS_RETRY_MS, remaining)
+                    if (ctrlAdvertiser != null && lastHandledInvitation == null) {
+                        withTimeoutOrNull(waitMs) {
+                            ctrlAdvertiser.invitation.filterNotNull().first()
+                        }
+                    } else {
+                        mdnsServices = network.discoverServices(waitMs)
+                    }
+                } else {
+                    delay(minOf(WIFI_RETRY_DELAY_MS, remaining))
                 }
             }
-
-            // If standard ports refused and mDNS found nothing, scan common CarPlay/AirPlay/OEM ports once.
-            val gw = network.gatewayHost
-            if (!scannedExtraPorts && gw != null && mdnsServices.isEmpty() && bootstrap.startSession.value == null) {
-                scannedExtraPorts = true
-                val open = network.probeOpenTcpPorts(gw, EXTRA_SCAN_PORTS)
-                protocolLog.info("WIFI", "Port scan on $gw -> open=${if (open.isEmpty()) "none" else open.joinToString(",")}")
-                extraOpenPorts = open
-                if (open.isNotEmpty()) continue
-            }
-
-            val remaining = deadline - System.currentTimeMillis()
-            if (remaining <= 0L) {
-                throw lastError ?: IOException("Could not reach CarPlay service on the head unit's Wi-Fi")
-            }
-            if (mdnsServices.isEmpty() && bootstrap.startSession.value == null) {
-                mdnsServices = network.discoverServices(minOf(MDNS_RETRY_MS, remaining))
-            } else {
-                delay(minOf(WIFI_RETRY_DELAY_MS, remaining))
-            }
+        } finally {
+            runCatching { ctrlAdvertiser?.close() }
         }
     }
 
@@ -536,12 +645,12 @@ class SenderController(
         const val EARLY_START_SESSION_MS = 1_500L
         const val MDNS_INITIAL_MS = 2_000L
         const val MDNS_RETRY_MS = 1_500L
-        const val WIFI_CONNECT_WINDOW_MS = 18_000L
+        const val WIFI_CONNECT_WINDOW_MS = 25_000L
         const val WIFI_RETRY_DELAY_MS = 1_200L
         val EXTRA_SCAN_PORTS = listOf(
             7000, 5000, 7001, 7100, 47000,
             49152, 49153, 49154, 49155, 49156,
-            50000, 50001, 62078, 554, 8000, 8080
+            50000, 50001, 59824, 62078, 554, 8000, 8080
         )
     }
 }

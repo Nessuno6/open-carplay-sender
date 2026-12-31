@@ -10,6 +10,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
 import java.security.SecureRandom
 import java.security.cert.CertificateFactory
+import java.util.UUID
 
 /** Where the head unit wants the AirPlay session opened. */
 class CarPlayEndpoint(
@@ -51,9 +52,11 @@ class CarPlayStartInfo(
 class Iap2Bootstrap(
     transport: ByteStreamTransport,
     private val startSessionTimeoutMs: Long = START_SESSION_TIMEOUT_MS,
+    private val deviceUuid: String = UUID.randomUUID().toString().uppercase(),
     private val log: ProtocolLog
 ) {
-    constructor(transport: ByteStreamTransport, log: ProtocolLog) : this(transport, START_SESSION_TIMEOUT_MS, log)
+    constructor(transport: ByteStreamTransport, log: ProtocolLog) : this(transport, START_SESSION_TIMEOUT_MS, UUID.randomUUID().toString().uppercase(), log)
+    constructor(transport: ByteStreamTransport, deviceUuid: String, log: ProtocolLog) : this(transport, START_SESSION_TIMEOUT_MS, deviceUuid, log)
     private val link = Iap2DeviceLink(transport, log)
     private val _startSession = MutableStateFlow<CarPlayStartInfo?>(null)
 
@@ -73,13 +76,19 @@ class Iap2Bootstrap(
         send(Iap2Constants.MSG_START_IDENTIFICATION)
         val ident = await(Iap2Constants.MSG_IDENTIFICATION_INFO)
         val name = ident.param(0)?.asUtf8String() ?: "CarPlay accessory"
-        fun hexMsgIds(paramId: Int): String = ident.param(paramId)?.data?.let { d ->
-            (0 until d.size - 1 step 2).joinToString(",") { i ->
-                "0x%04X".format(((d[i].toInt() and 0xFF) shl 8) or (d[i + 1].toInt() and 0xFF))
+        fun parseMsgIds(paramId: Int): Set<Int> = ident.param(paramId)?.data?.let { d ->
+            buildSet {
+                for (i in 0 until d.size - 1 step 2) {
+                    add(((d[i].toInt() and 0xFF) shl 8) or (d[i + 1].toInt() and 0xFF))
+                }
             }
-        } ?: "none"
+        }.orEmpty()
+        fun formatMsgIds(ids: Set<Int>): String =
+            if (ids.isEmpty()) "none" else ids.joinToString(",") { "0x%04X".format(it) }
+        val sentByAcc = parseMsgIds(6)
+        val rxFromDev = parseMsgIds(7)
         send(Iap2Constants.MSG_IDENTIFICATION_ACCEPTED)
-        log.info("IAP2", "Identified $name [sentByAcc=${hexMsgIds(6)} | rxFromDev=${hexMsgIds(7)}]")
+        log.info("IAP2", "Identified $name [sentByAcc=${formatMsgIds(sentByAcc)} | rxFromDev=${formatMsgIds(rxFromDev)}]")
 
         send(Iap2Constants.MSG_REQUEST_AUTH_CERT)
         val certificate = await(Iap2Constants.MSG_AUTH_CERT).param(0)?.data ?: ByteArray(0)
@@ -88,6 +97,11 @@ class Iap2Bootstrap(
         await(Iap2Constants.MSG_AUTH_RESPONSE)
         send(Iap2Constants.MSG_AUTH_SUCCEEDED)
 
+        // BMW/Mini NBT Evo declares 0x4E0C (DeviceUUIDUpdate) and 0x4E0D (WirelessCarPlayUpdate)
+        // in rxFromDev and uses them to bind the Bluetooth iAP2 identity to the Wi-Fi CarPlay session.
+        if (rxFromDev.isEmpty() || Iap2Constants.MSG_DEVICE_UUID_UPDATE in rxFromDev) {
+            send(Iap2Constants.MSG_DEVICE_UUID_UPDATE, Iap2Param(0, deviceUuid.toByteArray(Charsets.UTF_8) + 0))
+        }
         send(Iap2Constants.MSG_REQUEST_ACCESSORY_WIFI_CONFIG)
         send(Iap2Constants.MSG_WIRELESS_CARPLAY_UPDATE, Iap2Param(0, byteArrayOf(1)))
         val wifiMsg = await(Iap2Constants.MSG_ACCESSORY_WIFI_CONFIG)
@@ -98,8 +112,10 @@ class Iap2Bootstrap(
             "Wi-Fi config: ssid='${wifi.ssid}' ch=${wifi.channel ?: "?"} bssid=${wifi.bssid ?: "none"} sec=${sec ?: "?"} passLen=${wifi.passphrase.length}"
         )
 
-        val wireless = Iap2ControlMessage.encodeParams(listOf(Iap2Param(0, byteArrayOf(1))))
-        send(Iap2Constants.MSG_CARPLAY_AVAILABILITY, Iap2Param(1, wireless))
+        if (rxFromDev.isEmpty() || Iap2Constants.MSG_CARPLAY_AVAILABILITY in rxFromDev) {
+            val wireless = Iap2ControlMessage.encodeParams(listOf(Iap2Param(0, byteArrayOf(1))))
+            send(Iap2Constants.MSG_CARPLAY_AVAILABILITY, Iap2Param(1, wireless))
+        }
         InitialWifiSetup(accessoryName = name, wifi = wifi)
     } ?: throw IOException("Head unit did not complete the Bluetooth setup in time")
 

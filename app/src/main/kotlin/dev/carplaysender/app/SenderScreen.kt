@@ -94,11 +94,13 @@ fun SenderScreen(
     paired: List<PairedDevice>?,
     receivers: List<DiscoveredReceiver>,
     listenOnlyBluetooth: Boolean,
+    phoneBluetoothAddress: String?,
     updateState: UpdateUiState,
     onGrant: () -> Unit,
     onConnect: (Target) -> Unit,
     onPairNewCar: () -> Unit,
     onListenOnlyBluetooth: (Boolean) -> Unit,
+    onPhoneBluetoothAddress: (String) -> Unit,
     onStop: () -> Unit,
     onForget: () -> Unit,
     onAppDisplay: () -> Unit,
@@ -109,6 +111,7 @@ fun SenderScreen(
     onClearLogs: () -> Unit
 ) {
     var address by rememberSaveable { mutableStateOf("") }
+    var btMacDraft by rememberSaveable(phoneBluetoothAddress) { mutableStateOf(phoneBluetoothAddress.orEmpty()) }
     var selectedTabIndex by rememberSaveable {
         mutableIntStateOf(if (target != null || lastVehicle != null) SenderTab.Last.ordinal else SenderTab.Cars.ordinal)
     }
@@ -290,6 +293,48 @@ fun SenderScreen(
                     },
                     onClick = { onListenOnlyBluetooth(!listenOnlyBluetooth) }
                 )
+                Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp)) {
+                    Text("Phone Bluetooth address", style = OneUi.type.listPrimary, color = OneUi.colors.onSurface)
+                    Text(
+                        if (phoneBluetoothAddress != null) {
+                            "Saved: $phoneBluetoothAddress · Used for BMW/Mini wireless handoff"
+                        } else {
+                            "Auto-detected via Shizuku, or copy from Phone Settings -> About phone -> Status information"
+                        },
+                        style = OneUi.type.listSecondary,
+                        color = OneUi.colors.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 2.dp, bottom = 10.dp)
+                    )
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        BasicTextField(
+                            value = btMacDraft,
+                            onValueChange = { btMacDraft = it },
+                            singleLine = true,
+                            textStyle = OneUi.type.listPrimary.copy(color = OneUi.colors.onSurface),
+                            cursorBrush = SolidColor(OneUi.colors.accent),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, imeAction = ImeAction.Done),
+                            keyboardActions = KeyboardActions(onDone = { onPhoneBluetoothAddress(btMacDraft) }),
+                            modifier = Modifier.weight(1f).semantics { contentDescription = "Phone Bluetooth MAC address" },
+                            decorationBox = { field ->
+                                Box(
+                                    Modifier.height(44.dp).clip(CircleShape).background(OneUi.colors.surfaceContainer).padding(horizontal = 16.dp),
+                                    contentAlignment = Alignment.CenterStart
+                                ) {
+                                    if (btMacDraft.isEmpty()) {
+                                        Text("AA:BB:CC:DD:EE:FF", style = OneUi.type.body, color = OneUi.colors.onSurfaceVariant, maxLines = 1)
+                                    }
+                                    field()
+                                }
+                            }
+                        )
+                        OneUiCapsuleButton("Save") { onPhoneBluetoothAddress(btMacDraft) }
+                    }
+                }
+                Box(Modifier.fillMaxWidth().padding(horizontal = 20.dp).height(1.dp).background(OneUi.colors.divider))
                 OneUiListRow("Forget head units", summary = "Pair again the next time you connect", showDivider = false, onClick = onForget)
             }
         }

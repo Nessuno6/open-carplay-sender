@@ -95,6 +95,72 @@ object MdnsProbe {
     fun encodeHostQuery(hostFqdn: String, unicastResponse: Boolean = true): ByteArray =
         encodeQuestions(listOf(hostFqdn to TYPE_A), unicastResponse)
 
+    /**
+     * Encodes an RFC 6762 / RFC 6763 mDNS announcement/response advertising a DNS-SD service
+     * (used to publish `_carplay-ctrl._tcp.local` so head units like BMW/Mini NBT Evo discover
+     * and invite this phone over the car's Wi-Fi).
+     */
+    fun encodeServiceAnnouncement(
+        serviceType: String,
+        instanceName: String,
+        hostName: String,
+        ipv4: ByteArray,
+        port: Int,
+        txt: Map<String, String>,
+        ttlSeconds: Int = 120
+    ): ByteArray {
+        require(ipv4.size == 4) { "Expected 4-byte IPv4 address" }
+        val cleanType = serviceType.trimEnd('.')
+        val cleanHost = hostName.trimEnd('.')
+        val instanceFqdn = "$instanceName.$cleanType"
+        val out = ByteArrayOutputStream()
+        // Header: ID=0, Flags=0x8400 (QR=1, AA=1), QD=0, AN=5, NS=0, AR=0
+        out.writeShort(0)
+        out.writeShort(0x8400)
+        out.writeShort(0)
+        out.writeShort(5)
+        out.writeShort(0)
+        out.writeShort(0)
+
+        // 1. Service type enumeration PTR (_services._dns-sd._udp.local -> serviceType)
+        val typeBytes = ByteArrayOutputStream().apply { writeDnsName(cleanType) }.toByteArray()
+        out.writeRecord("_services._dns-sd._udp.local", TYPE_PTR, CLASS_IN, ttlSeconds, typeBytes)
+
+        // 2. Service PTR (serviceType -> instanceFqdn)
+        val instBytes = ByteArrayOutputStream().apply { writeDnsName(instanceFqdn) }.toByteArray()
+        out.writeRecord(cleanType, TYPE_PTR, CLASS_IN, ttlSeconds, instBytes)
+
+        // 3. SRV (instanceFqdn -> hostName:port) with cache-flush bit
+        val srvData = ByteArrayOutputStream().apply {
+            writeShort(0) // priority
+            writeShort(0) // weight
+            writeShort(port)
+            writeDnsName(cleanHost)
+        }.toByteArray()
+        out.writeRecord(instanceFqdn, TYPE_SRV, CLASS_IN or QU_BIT, ttlSeconds, srvData)
+
+        // 4. TXT (instanceFqdn -> key=value entries) with cache-flush bit
+        val txtData = ByteArrayOutputStream().apply {
+            if (txt.isEmpty()) {
+                write(0)
+            } else {
+                for ((k, v) in txt) {
+                    val entry = if (v.isEmpty()) k else "$k=$v"
+                    val bytes = entry.encodeToByteArray()
+                    if (bytes.size <= 255) {
+                        write(bytes.size)
+                        write(bytes)
+                    }
+                }
+            }
+        }.toByteArray()
+        out.writeRecord(instanceFqdn, TYPE_TXT, CLASS_IN or QU_BIT, ttlSeconds, txtData)
+
+        // 5. A (hostName -> ipv4) with cache-flush bit
+        out.writeRecord(cleanHost, TYPE_A, CLASS_IN or QU_BIT, ttlSeconds, ipv4)
+        return out.toByteArray()
+    }
+
     private fun encodeQuestions(questions: List<Pair<String, Int>>, unicastResponse: Boolean): ByteArray {
         val out = ByteArrayOutputStream()
         // 12-byte DNS header: ID=0, Flags=0 (standard query), QDCOUNT=questions.size, AN/NS/AR=0
@@ -335,6 +401,28 @@ object MdnsProbe {
     private fun ByteArrayOutputStream.writeShort(value: Int) {
         write((value ushr 8) and 0xFF)
         write(value and 0xFF)
+    }
+
+    private fun ByteArrayOutputStream.writeInt(value: Int) {
+        write((value ushr 24) and 0xFF)
+        write((value ushr 16) and 0xFF)
+        write((value ushr 8) and 0xFF)
+        write(value and 0xFF)
+    }
+
+    private fun ByteArrayOutputStream.writeRecord(
+        name: String,
+        type: Int,
+        clazz: Int,
+        ttlSeconds: Int,
+        rdata: ByteArray
+    ) {
+        writeDnsName(name)
+        writeShort(type)
+        writeShort(clazz)
+        writeInt(ttlSeconds)
+        writeShort(rdata.size)
+        write(rdata)
     }
 
     private fun ByteArrayOutputStream.writeDnsName(name: String) {

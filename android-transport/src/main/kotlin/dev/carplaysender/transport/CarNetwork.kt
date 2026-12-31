@@ -91,6 +91,27 @@ class CarNetwork(private val context: Context, private val log: ProtocolLog) : N
     fun localHost(): String? = localCarIpv4()?.hostAddress
 
     /**
+     * Starts advertising `_carplay-ctrl._tcp` on the joined car Wi-Fi network and listening for
+     * the head unit's `GET /ctrl-int/1/connect` invitation. Close the returned handle when done.
+     */
+    fun startCarPlayCtrlAdvertiser(
+        instanceName: String,
+        bluetoothId: String,
+        bluetoothIdIsReal: Boolean,
+        onAirPlayService: (MdnsProbe.ResolvedService) -> Unit = {}
+    ): CarPlayCtrlAdvertiser = CarPlayCtrlAdvertiser(
+        context = context,
+        network = network,
+        localIpv4 = localCarIpv4(),
+        gatewayHost = gatewayHost,
+        instanceName = instanceName,
+        bluetoothId = bluetoothId,
+        bluetoothIdIsReal = bluetoothIdIsReal,
+        log = log,
+        onAirPlayService = onAirPlayService
+    ).also { it.start() }
+
+    /**
      * Quick parallel probe of candidate TCP ports on [host] when mDNS and default ports did not
      * answer, to discover non-standard CarPlay/AirPlay ports on OEM head units.
      */
@@ -225,14 +246,14 @@ class CarNetwork(private val context: Context, private val log: ProtocolLog) : N
             val deadline = System.currentTimeMillis() + timeoutMs
             var lastResend = System.currentTimeMillis()
 
-            val localIpStr = localCarIpv4()?.hostAddress
+            val ownAddresses = CarPlayCtrlAdvertiser.collectLocalAddresses()
             val loggedSummaries = mutableSetOf<String>()
             while (kotlin.coroutines.coroutineContext.isActive && System.currentTimeMillis() < deadline) {
                 val packet = DatagramPacket(buffer, buffer.size)
                 try {
                     socket.receive(packet)
-                    val senderIp = packet.address?.hostAddress
-                    if (localIpStr != null && senderIp == localIpStr) continue
+                    val senderIp = CarPlayCtrlAdvertiser.normalizeAddress(packet.address?.hostAddress)
+                    if (senderIp in ownAddresses) continue
                     rxPackets++
                     val parsed = MdnsProbe.decodePacket(packet.data, packet.length)
                     val summary = "UDP $senderIp: ${parsed.summarize()}"
@@ -317,14 +338,14 @@ class CarNetwork(private val context: Context, private val log: ProtocolLog) : N
             val queriedInstances = mutableSetOf<String>()
             val buffer = ByteArray(4096)
             val deadline = System.currentTimeMillis() + timeoutMs
-            val localIpStr = localIp?.hostAddress
+            val ownAddresses = CarPlayCtrlAdvertiser.collectLocalAddresses()
             val loggedSummaries = mutableSetOf<String>()
             while (kotlin.coroutines.coroutineContext.isActive && System.currentTimeMillis() < deadline) {
                 val packet = DatagramPacket(buffer, buffer.size)
                 try {
                     socket.receive(packet)
-                    val senderIp = packet.address?.hostAddress
-                    if (localIpStr != null && senderIp == localIpStr) continue
+                    val senderIp = CarPlayCtrlAdvertiser.normalizeAddress(packet.address?.hostAddress)
+                    if (senderIp in ownAddresses) continue
                     rxPackets++
                     val parsed = MdnsProbe.decodePacket(packet.data, packet.length)
                     val summary = "MCAST $senderIp: ${parsed.summarize()}"

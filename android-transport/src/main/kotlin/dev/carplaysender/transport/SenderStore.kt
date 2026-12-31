@@ -67,6 +67,32 @@ class SenderStore(context: Context) : PairingStore {
         get() = prefs.getBoolean("listen_only_bt", false)
         set(value) { prefs.edit().putBoolean("listen_only_bt", value).apply() }
 
+    /**
+     * This phone's real hardware Bluetooth MAC address (XX:XX:XX:XX:XX:XX), used as the `id` TXT
+     * record when advertising `_carplay-ctrl._tcp` so head units (e.g. BMW/Mini NBT Evo) match the
+     * Wi-Fi peer to the Bluetooth iAP2 device. Populated automatically via Shizuku or manually in Settings.
+     */
+    var phoneBluetoothAddress: String?
+        get() = normalizeBluetoothMac(prefs.getString("phone_bt_address", null))
+        set(value) {
+            val clean = normalizeBluetoothMac(value)
+            prefs.edit().apply {
+                if (clean == null) remove("phone_bt_address") else putString("phone_bt_address", clean)
+            }.apply()
+        }
+
+    companion object {
+        private val MAC_REGEX = Regex("^[0-9A-F]{2}(:[0-9A-F]{2}){5}$")
+
+        fun normalizeBluetoothMac(raw: String?): String? {
+            if (raw.isNullOrBlank()) return null
+            val cleaned = raw.trim().replace('-', ':').uppercase()
+            if (!MAC_REGEX.matches(cleaned)) return null
+            if (cleaned == "02:00:00:00:00:00" || cleaned == "00:00:00:00:00:00") return null
+            return cleaned
+        }
+    }
+
     /** Most recently connected head unit (Bluetooth MAC or LAN host:port). */
     var lastConnectedVehicle: LastConnectedVehicle?
         get() {

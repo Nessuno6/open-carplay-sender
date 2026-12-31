@@ -335,6 +335,43 @@ class CarDisplayService(private val base: Context) : ICarDisplayService.Stub() {
     override fun closeMicInjection() =
         reporting("closeMicInjection") { audioBridge.closeMicInjection() }
 
+    override fun bluetoothAddress(): String? = reporting("bluetoothAddress") {
+        val secure = runCatching {
+            android.provider.Settings.Secure.getString(shell.contentResolver, "bluetooth_address")
+        }.getOrNull()?.trim()?.uppercase()
+        if (isRealMac(secure)) return@reporting secure
+
+        val proc = runCatching {
+            Runtime.getRuntime().exec(arrayOf("dumpsys", "bluetooth_manager"))
+        }.getOrNull() ?: return@reporting null
+        try {
+            val out = proc.inputStream.bufferedReader().use { reader ->
+                var found: String? = null
+                while (true) {
+                    val line = reader.readLine() ?: break
+                    val match = BT_ADDRESS_REGEX.find(line)
+                    if (match != null) {
+                        val candidate = match.groupValues[1].uppercase()
+                        if (isRealMac(candidate)) {
+                            found = candidate
+                            break
+                        }
+                    }
+                }
+                found
+            }
+            out
+        } finally {
+            runCatching { proc.destroy() }
+        }
+    }
+
+    private fun isRealMac(value: String?): Boolean =
+        value != null &&
+            MAC_EXACT_REGEX.matches(value) &&
+            value != "02:00:00:00:00:00" &&
+            value != "00:00:00:00:00:00"
+
     override fun destroy() {
         synchronized(this) { release() }
         audioBridge.closeAll()
@@ -389,5 +426,7 @@ class CarDisplayService(private val base: Context) : ICarDisplayService.Stub() {
         const val ALWAYS_UNLOCKED = 1 shl 12
         const val TOUCH_FEEDBACK_DISABLED = 1 shl 13
         const val OWN_FOCUS = 1 shl 14
+        val MAC_EXACT_REGEX = Regex("^[0-9A-F]{2}(:[0-9A-F]{2}){5}$")
+        val BT_ADDRESS_REGEX = Regex("(?i)\\baddress\\s*:\\s*([0-9a-f]{2}(?::[0-9a-f]{2}){5})")
     }
 }

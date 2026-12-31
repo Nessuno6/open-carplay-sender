@@ -257,6 +257,36 @@ class Iap2BootstrapTest {
     }
 
     @Test
+    fun `MINI NBT Evo rxFromDev receives 0x4E0C and 0x4E0D without undeclared 0x4300`() {
+        val rxFromDev = byteArrayOf(
+            0x4E, 0x0D, 0x57, 0x02, 0xEA.toByte(), 0x00, 0xEA.toByte(), 0x01, 0x4E, 0x0C
+        )
+        val sentByAcc = byteArrayOf(0x57, 0x03)
+        var capturedUuid = ""
+        var saw4300 = false
+        withAccessory({
+            open(window = 5, maxPacket = 2048)
+            expect(0x1D00)
+            send(0x1D01, text(0, "MINI03304"), Iap2Param(6, sentByAcc), Iap2Param(7, rxFromDev))
+            expect(0x1D02)
+            expect(0xAA00)
+            send(0xAA01, Iap2Param(0, ByteArray(900) { 1 }))
+            expect(0xAA02)
+            send(0xAA03, Iap2Param(0, ByteArray(64)))
+            expect(0xAA05)
+            val uuidMsg = expect(0x4E0C)
+            capturedUuid = uuidMsg.param(0)!!.asUtf8String()
+            expect(0x5702)
+            expect(0x4E0D)
+            send(0x5703, text(1, "MINI03304 CarPlay"), text(2, "secret32"), Iap2Param(3, byteArrayOf(2)), Iap2Param(4, byteArrayOf(11)))
+            Thread.sleep(150)
+            saw4300 = 0x4300 in seen
+        }) { it.negotiateWifi() }
+        assertTrue(capturedUuid.isNotBlank())
+        assertTrue(!saw4300)
+    }
+
+    @Test
     fun `losing the link during the bootstrap is reported`() {
         withAccessory({ open(window = 5, maxPacket = 2048); expect(0x1D00) }) { bootstrap ->
             assertThrows<IOException> { runBlocking { bootstrap.negotiate() } }

@@ -76,6 +76,35 @@ class MdnsProbeTest {
     }
 
     @Test
+    fun `encodeServiceAnnouncement round-trips through decodePacket and Aggregator`() {
+        val pkt = MdnsProbe.encodeServiceAnnouncement(
+            serviceType = "_carplay-ctrl._tcp.local",
+            instanceName = "GalaxyS25",
+            hostName = "carplay-sender.local",
+            ipv4 = byteArrayOf(172.toByte(), 16, 222.toByte(), 50),
+            port = 49200,
+            txt = mapOf("id" to "AA:BB:CC:DD:EE:FF", "srcvers" to "366.0", "flags" to "0x4")
+        )
+        val parsed = MdnsProbe.decodePacket(pkt)
+        assertTrue(parsed.isResponse)
+        assertEquals(2, parsed.ptrs.size)
+        assertEquals(1, parsed.srvs.size)
+        assertEquals(1, parsed.txts.size)
+        assertEquals(1, parsed.addresses.size)
+
+        val agg = MdnsProbe.Aggregator()
+        agg.add(parsed)
+        val svc = agg.resolvedServices().single()
+        assertEquals("_carplay-ctrl._tcp.local", svc.serviceType)
+        assertEquals("GalaxyS25", svc.instanceName)
+        assertEquals("172.16.222.50", svc.host)
+        assertEquals(49200, svc.port)
+        assertEquals("AA:BB:CC:DD:EE:FF", svc.txt["id"])
+        assertEquals("366.0", svc.txt["srcvers"])
+        assertEquals("0x4", svc.txt["flags"])
+    }
+
+    @Test
     fun `truncated or corrupted packets are safely ignored`() {
         val empty = MdnsProbe.decodePacket(ByteArray(4))
         assertTrue(empty.ptrs.isEmpty() && empty.srvs.isEmpty())

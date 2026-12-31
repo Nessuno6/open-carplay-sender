@@ -70,6 +70,7 @@ class MainActivity : ComponentActivity() {
                 val showing by controller.showing.collectAsStateWithLifecycle()
                 val log by controller.log.collectAsStateWithLifecycle()
                 val listenOnlyBluetooth by controller.listenOnlyBluetooth.collectAsStateWithLifecycle()
+                val phoneBluetoothAddress by controller.phoneBluetoothAddress.collectAsStateWithLifecycle()
                 val lastVehicle by controller.lastVehicle.collectAsStateWithLifecycle()
                 val updateState by updater.state.collectAsStateWithLifecycle()
                 val lastCrashSummary by diagnostics.lastCrashSummary.collectAsStateWithLifecycle()
@@ -83,11 +84,24 @@ class MainActivity : ComponentActivity() {
                     paired = paired,
                     receivers = receivers,
                     listenOnlyBluetooth = listenOnlyBluetooth,
+                    phoneBluetoothAddress = phoneBluetoothAddress,
                     updateState = updateState,
                     onGrant = { permissions.launch(REQUIRED + OPTIONAL) },
                     onConnect = { SenderService.start(this, it) },
                     onPairNewCar = ::startPairNewCar,
                     onListenOnlyBluetooth = controller::setListenOnlyBluetooth,
+                    onPhoneBluetoothAddress = { raw ->
+                        val ok = controller.setPhoneBluetoothAddress(raw)
+                        Toast.makeText(
+                            this,
+                            if (ok) {
+                                if (raw.isBlank()) "Bluetooth address cleared" else "Bluetooth address saved"
+                            } else {
+                                "Enter a valid MAC like AA:BB:CC:DD:EE:FF"
+                            },
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    },
                     onStop = { SenderService.stop(this) },
                     onForget = controller::forgetHeadUnits,
                     onAppDisplay = { startActivity(Intent(this, AppDisplayActivity::class.java)) },
