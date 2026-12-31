@@ -11,10 +11,12 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.FileProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -34,6 +36,7 @@ import kotlinx.coroutines.launch
 data class PairedDevice(val name: String, val address: String, val isHeadUnit: Boolean)
 
 class MainActivity : ComponentActivity() {
+    private val diagnostics by lazy { (application as SenderApp).diagnostics }
     private val controller by lazy { (application as SenderApp).controller }
     private val updater by lazy { (application as SenderApp).updater }
     private var paired by mutableStateOf<List<PairedDevice>?>(null)
@@ -69,12 +72,14 @@ class MainActivity : ComponentActivity() {
                 val listenOnlyBluetooth by controller.listenOnlyBluetooth.collectAsStateWithLifecycle()
                 val lastVehicle by controller.lastVehicle.collectAsStateWithLifecycle()
                 val updateState by updater.state.collectAsStateWithLifecycle()
+                val lastCrashSummary by diagnostics.lastCrashSummary.collectAsStateWithLifecycle()
                 SenderScreen(
                     stage = stage,
                     target = target,
                     showing = showing,
                     lastVehicle = lastVehicle,
                     log = log,
+                    lastCrashSummary = lastCrashSummary,
                     paired = paired,
                     receivers = receivers,
                     listenOnlyBluetooth = listenOnlyBluetooth,
@@ -95,11 +100,33 @@ class MainActivity : ComponentActivity() {
                         }
                     },
                     onCopyLog = {
-                        val text = log.joinToString("\n", transform = ::formatLine)
-                        getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("CarPlay log", text))
+                        val text = diagnostics.buildFullReportText(log)
+                        getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("CarPlay diagnostic logs", text))
+                        Toast.makeText(this, "Saved logs copied to clipboard", Toast.LENGTH_SHORT).show()
+                    },
+                    onShareLogs = { shareDiagnosticLogs(log) },
+                    onClearLogs = {
+                        controller.clearLogs()
+                        Toast.makeText(this, "Saved logs cleared", Toast.LENGTH_SHORT).show()
                     }
                 )
             }
+        }
+    }
+
+    private fun shareDiagnosticLogs(liveLog: List<dev.carplaysender.protocol.api.ProtocolLogEntry>) {
+        runCatching {
+            val file = diagnostics.exportShareFile(liveLog)
+            val uri = FileProvider.getUriForFile(this, "${BuildConfig.APPLICATION_ID}.fileprovider", file)
+            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_SUBJECT, "CarPlay Sender logs (${BuildConfig.VERSION_NAME})")
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivity(Intent.createChooser(shareIntent, "Share diagnostic logs"))
+        }.onFailure { err ->
+            Toast.makeText(this, "Could not share logs: ${err.message}", Toast.LENGTH_SHORT).show()
         }
     }
 

@@ -73,10 +73,14 @@ sealed interface Target {
 }
 
 /** Runs CarPlay sessions and publishes their progress. [SenderService] provides the lifetime. */
-class SenderController(private val context: Context, private val shizuku: ShizukuAccess) {
+class SenderController(
+    private val context: Context,
+    private val shizuku: ShizukuAccess,
+    private val diagnostics: DiagnosticLogStore? = null
+) {
     private val store = SenderStore(context)
     private val _stage = MutableStateFlow<SessionStage>(SessionStage.Idle)
-    private val _log = MutableStateFlow<List<ProtocolLogEntry>>(emptyList())
+    private val _log = MutableStateFlow<List<ProtocolLogEntry>>(diagnostics?.loadRecentEntries().orEmpty())
     private val _listenOnlyBluetooth = MutableStateFlow(store.listenOnlyBluetooth)
     private val _lastVehicle = MutableStateFlow(store.lastConnectedVehicle)
     val stage: StateFlow<SessionStage> = _stage.asStateFlow()
@@ -90,7 +94,13 @@ class SenderController(private val context: Context, private val shizuku: Shizuk
 
     private val protocolLog = ProtocolLog { entry ->
         android.util.Log.i(TAG, "${entry.layer} ${entry.direction} ${entry.summary}")
+        diagnostics?.appendEntry(entry)
         _log.update { (it + entry).takeLast(MAX_LOG) }
+    }
+
+    fun clearLogs() {
+        diagnostics?.clear()
+        _log.value = emptyList()
     }
 
     fun setListenOnlyBluetooth(enabled: Boolean) {

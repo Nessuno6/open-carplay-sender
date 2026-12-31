@@ -90,6 +90,7 @@ fun SenderScreen(
     showing: String?,
     lastVehicle: LastConnectedVehicle?,
     log: List<ProtocolLogEntry>,
+    lastCrashSummary: String?,
     paired: List<PairedDevice>?,
     receivers: List<DiscoveredReceiver>,
     listenOnlyBluetooth: Boolean,
@@ -103,7 +104,9 @@ fun SenderScreen(
     onAppDisplay: () -> Unit,
     onCheckUpdates: () -> Unit,
     onDownloadUpdate: () -> Unit,
-    onCopyLog: () -> Unit
+    onCopyLog: () -> Unit,
+    onShareLogs: () -> Unit,
+    onClearLogs: () -> Unit
 ) {
     var address by rememberSaveable { mutableStateOf("") }
     var selectedTabIndex by rememberSaveable {
@@ -297,6 +300,37 @@ fun SenderScreen(
         item(key = "settings-updates") {
             OneUiSectionLabel("App updates")
             UpdateCard(updateState, onCheckUpdates, onDownloadUpdate)
+        }
+        item(key = "settings-diagnostics") {
+            OneUiSectionLabel("Diagnostics")
+            OneUiCardGroup {
+                if (lastCrashSummary != null) {
+                    OneUiListRow(
+                        title = "Crash log saved",
+                        summary = lastCrashSummary,
+                        showDivider = true,
+                        onClick = onShareLogs
+                    )
+                }
+                OneUiListRow(
+                    title = "Share saved logs",
+                    summary = "Export session and crash logs as a text file",
+                    showDivider = true,
+                    onClick = onShareLogs
+                )
+                OneUiListRow(
+                    title = "Copy saved logs",
+                    summary = "Copy full session and crash trace to clipboard",
+                    showDivider = true,
+                    onClick = onCopyLog
+                )
+                OneUiListRow(
+                    title = "Clear saved logs",
+                    summary = "Delete persisted session and crash logs",
+                    showDivider = false,
+                    onClick = onClearLogs
+                )
+            }
         }
         if (includeLog) {
             item(key = "settings-log-label") { OneUiSectionLabel("Protocol log") }

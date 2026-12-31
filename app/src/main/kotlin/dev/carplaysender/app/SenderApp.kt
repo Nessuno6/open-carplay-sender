@@ -5,12 +5,15 @@ import dev.carplaysender.app.update.AppUpdater
 import dev.carplaysender.shizuku.ShizukuAccess
 
 class SenderApp : Application() {
-    val controller by lazy { SenderController(this, shizuku) }
+    val diagnostics by lazy { DiagnosticLogStore(this) }
+    val controller by lazy { SenderController(this, shizuku, diagnostics) }
     val shizuku by lazy { ShizukuAccess(this, BuildConfig.DEBUG) }
     val updater by lazy { AppUpdater(this) }
 
     override fun onCreate() {
         super.onCreate()
+        diagnostics.installCrashHandler()
+        diagnostics.recordAppStart()
         updater.schedulePeriodicChecks()
     }
 }
