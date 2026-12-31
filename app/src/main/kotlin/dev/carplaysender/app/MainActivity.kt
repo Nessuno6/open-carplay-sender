@@ -67,11 +67,13 @@ class MainActivity : ComponentActivity() {
                 val showing by controller.showing.collectAsStateWithLifecycle()
                 val log by controller.log.collectAsStateWithLifecycle()
                 val listenOnlyBluetooth by controller.listenOnlyBluetooth.collectAsStateWithLifecycle()
+                val lastVehicle by controller.lastVehicle.collectAsStateWithLifecycle()
                 val updateState by updater.state.collectAsStateWithLifecycle()
                 SenderScreen(
                     stage = stage,
                     target = target,
                     showing = showing,
+                    lastVehicle = lastVehicle,
                     log = log,
                     paired = paired,
                     receivers = receivers,

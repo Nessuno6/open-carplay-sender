@@ -61,13 +61,15 @@ fun OneUiHeroScaffold(
     val c = OneUi.colors
     val scope = rememberCoroutineScope()
     BoxWithConstraints(Modifier.fillMaxSize().background(c.background)) {
-        val heroHeight = maxHeight * OneUiDimens.HeroFraction
-        val heroPx = with(LocalDensity.current) { heroHeight.toPx() }
+        val compactHeight = maxHeight < 480.dp
+        val heroHeight = if (compactHeight) OneUiDimens.ToolbarHeight else maxHeight * OneUiDimens.HeroFraction
+        val heroPx = with(LocalDensity.current) { heroHeight.toPx() }.coerceAtLeast(128f)
         // 0 = expanded, 1 = collapsed — scroll-linked (not timed).
         val collapse by remember {
             derivedStateOf {
-                if (listState.firstVisibleItemIndex > 0) 1f
-                else (listState.firstVisibleItemScrollOffset / (heroPx - 64f)).coerceIn(0f, 1f)
+                if (compactHeight) 1f
+                else if (listState.firstVisibleItemIndex > 0) 1f
+                else (listState.firstVisibleItemScrollOffset / (heroPx - 64f).coerceAtLeast(1f)).coerceIn(0f, 1f)
             }
         }
         val showGoTop by remember { derivedStateOf { listState.firstVisibleItemIndex > 6 } }
@@ -117,7 +119,7 @@ fun OneUiHeroScaffold(
 
         // Top action pill fades in during the last 30% of the collapse.
         val pillAlpha = ((collapse - 0.7f) / 0.3f).coerceIn(0f, 1f)
-        if (pillAlpha > 0f) {
+        if (actions.isNotEmpty() && pillAlpha > 0f) {
             OneUiTopActionPill(
                 actions, hazeState,
                 Modifier.align(Alignment.TopEnd).statusBarsPadding()

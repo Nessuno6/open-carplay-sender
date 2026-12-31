@@ -7,19 +7,24 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -28,10 +33,12 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import dev.carplaysender.app.update.UpdateUiState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -40,34 +47,48 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.carplaysender.app.update.UpdateUiState
 import dev.carplaysender.dashboard.oneui.OneUi
 import dev.carplaysender.dashboard.oneui.OneUiAction
 import dev.carplaysender.dashboard.oneui.OneUiCapsuleButton
 import dev.carplaysender.dashboard.oneui.OneUiCardGroup
 import dev.carplaysender.dashboard.oneui.OneUiDimens
+import dev.carplaysender.dashboard.oneui.OneUiFloatingBottomBar
 import dev.carplaysender.dashboard.oneui.OneUiHeroScaffold
 import dev.carplaysender.dashboard.oneui.OneUiListRow
+import dev.carplaysender.dashboard.oneui.OneUiNavIconMotion
+import dev.carplaysender.dashboard.oneui.OneUiNavItem
 import dev.carplaysender.dashboard.oneui.OneUiSectionLabel
 import dev.carplaysender.dashboard.oneui.RecoilKind
 import dev.carplaysender.dashboard.oneui.recoilClickable
 import dev.carplaysender.protocol.api.DiscoveredReceiver
 import dev.carplaysender.protocol.api.ProtocolLogEntry
 import dev.carplaysender.protocol.api.SessionStage
+import dev.carplaysender.transport.LastConnectedVehicle
+import dev.chrisbanes.haze.HazeState
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+
+/** Top-level destinations in Left -> Centre -> Right order. */
+internal enum class SenderTab { Last, Cars, Settings }
 
 @Composable
 fun SenderScreen(
     stage: SessionStage,
     target: Target?,
     showing: String?,
+    lastVehicle: LastConnectedVehicle?,
     log: List<ProtocolLogEntry>,
     paired: List<PairedDevice>?,
     receivers: List<DiscoveredReceiver>,
@@ -85,62 +106,73 @@ fun SenderScreen(
     onCopyLog: () -> Unit
 ) {
     var address by rememberSaveable { mutableStateOf("") }
-    val copy = OneUiAction(painterResource(R.drawable.oui_fallback_content_copy), "Copy log", onCopyLog)
+    var selectedTabIndex by rememberSaveable {
+        mutableIntStateOf(if (target != null || lastVehicle != null) SenderTab.Last.ordinal else SenderTab.Cars.ordinal)
+    }
+    val selectedTab = SenderTab.entries[selectedTabIndex.coerceIn(0, SenderTab.entries.lastIndex)]
+    val scope = rememberCoroutineScope()
+    val hazeState = remember { HazeState() }
+    val lastListState = rememberLazyListState()
+    val carsListState = rememberLazyListState()
+    val settingsListState = rememberLazyListState()
+    val activeListState = when (selectedTab) {
+        SenderTab.Last -> lastListState
+        SenderTab.Cars -> carsListState
+        SenderTab.Settings -> settingsListState
+    }
 
-    fun LazyListScope.controls() {
-        if (target != null) {
-            item(key = "session") { SessionCard(stage, target, showing, onStop) }
-            if (updateState.available != null) {
-                item(key = "update-banner") { Box(Modifier.padding(top = 10.dp)) { UpdateCard(updateState, onCheckUpdates, onDownloadUpdate) } }
-            }
-            item(key = "apps") { Box(Modifier.padding(top = 10.dp)) { OneUiCardGroup { AppDisplayRow(onAppDisplay, showDivider = false) } } }
-            return
-        }
-        if (updateState.available != null) {
-            item(key = "update-banner") { UpdateCard(updateState, onCheckUpdates, onDownloadUpdate) }
-        }
-        if (stage is SessionStage.Error) item(key = "error") {
-            OneUiCardGroup { OneUiListRow("Last connection failed", summary = stage.reason, showDivider = false) }
-        }
-        item(key = "bluetooth") {
-            OneUiSectionLabel("Paired over Bluetooth")
-            BluetoothCard(paired, onGrant, onConnect, onPairNewCar)
-        }
-        item(key = "lan") {
-            OneUiSectionLabel("On this Wi-Fi network")
-            LanCard(receivers, address, { address = it }, onConnect)
-        }
-        item(key = "forget") {
-            Box(Modifier.padding(top = 10.dp)) {
-                OneUiCardGroup {
-                    AppDisplayRow(onAppDisplay, showDivider = true)
-                    OneUiListRow(
-                        "Wait for car to connect",
-                        summary = "Listen only over Bluetooth; recommended for BMW and Mini",
-                        showDivider = true,
-                        trailing = {
-                            Switch(
-                                checked = listenOnlyBluetooth,
-                                onCheckedChange = onListenOnlyBluetooth,
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = Color.White,
-                                    checkedTrackColor = OneUi.colors.accent
-                                )
-                            )
-                        },
-                        onClick = { onListenOnlyBluetooth(!listenOnlyBluetooth) }
-                    )
-                    OneUiListRow("Forget head units", summary = "Pair again the next time you connect", showDivider = false, onClick = onForget)
-                }
-            }
-        }
-        if (updateState.available == null) {
-            item(key = "updates") {
-                OneUiSectionLabel("App updates")
-                UpdateCard(updateState, onCheckUpdates, onDownloadUpdate)
-            }
+    val copy = OneUiAction(painterResource(R.drawable.oui_fallback_content_copy), "Copy log", onCopyLog)
+    val navItems = listOf(
+        OneUiNavItem(
+            label = "Last car",
+            // ONEUI-FALLBACK: history
+            icon = painterResource(R.drawable.oui_fallback_history),
+            iconMotion = OneUiNavIconMotion.Pop,
+        ),
+        OneUiNavItem(
+            label = "Cars",
+            icon = painterResource(R.drawable.oui_list_ic_car),
+            iconMotion = OneUiNavIconMotion.DirectionalNudge,
+        ),
+        OneUiNavItem(
+            label = "Settings",
+            icon = painterResource(R.drawable.oui_tw_ic_ab_setting_mtrl),
+            iconMotion = OneUiNavIconMotion.Rotate,
+            badgeDot = updateState.available != null,
+        ),
+    )
+
+    fun selectTab(index: Int) {
+        if (index == selectedTabIndex) {
+            scope.launch { activeListState.animateScrollToItem(0) }
+        } else {
+            selectedTabIndex = index
         }
     }
+
+    val heroTitle = when (selectedTab) {
+        SenderTab.Last -> target?.name ?: lastVehicle?.name ?: "Last vehicle"
+        SenderTab.Cars -> "Cars"
+        SenderTab.Settings -> "Settings"
+    }
+    val heroSubtitle = when (selectedTab) {
+        SenderTab.Last -> when {
+            target != null -> describe(stage)
+            lastVehicle != null -> "${vehicleChannelLabel(lastVehicle.kind)} · Last connected"
+            else -> "No recent vehicle"
+        }
+        SenderTab.Cars -> when {
+            target != null -> "${target.name} · ${describe(stage)}"
+            paired == null -> "Bluetooth & Wi-Fi"
+            else -> "${paired.size} paired · ${receivers.size} on Wi-Fi"
+        }
+        SenderTab.Settings -> when {
+            updateState.available != null -> "Update v${updateState.available.versionName} available"
+            updateState.isBeta -> "v${updateState.currentVersion} · Beta"
+            else -> "v${updateState.currentVersion}"
+        }
+    }
+    val tabActions = if (selectedTab == SenderTab.Settings) listOf(copy) else emptyList()
 
     fun LazyListScope.logLines() {
         if (log.isEmpty()) item(key = "log-empty") {
@@ -154,42 +186,335 @@ fun SenderScreen(
         }
     }
 
+    fun LazyListScope.lastVehicleTabContent() {
+        if (target != null) {
+            item(key = "session") { SessionCard(stage, target, showing, onStop) }
+            if (updateState.available != null) {
+                item(key = "update-banner") {
+                    Box(Modifier.padding(top = 10.dp)) { UpdateCard(updateState, onCheckUpdates, onDownloadUpdate) }
+                }
+            }
+            item(key = "last-quick") {
+                Box(Modifier.padding(top = 10.dp)) {
+                    OneUiCardGroup { AppDisplayRow(onAppDisplay, showDivider = false) }
+                }
+            }
+            return
+        }
+        if (stage is SessionStage.Error) {
+            item(key = "last-error") {
+                Box(Modifier.padding(bottom = 10.dp)) {
+                    OneUiCardGroup { OneUiListRow("Last connection failed", summary = stage.reason, showDivider = false) }
+                }
+            }
+        }
+        if (lastVehicle != null) {
+            item(key = "last-vehicle-card") {
+                LastVehicleCard(lastVehicle) { onConnect(lastVehicle.toTarget()) }
+            }
+            item(key = "last-shortcuts") {
+                Box(Modifier.padding(top = 10.dp)) {
+                    OneUiCardGroup {
+                        OneUiListRow(
+                            "Browse all cars",
+                            summary = "Pick another paired car, pair a new one, or enter an address",
+                            showDivider = true,
+                            onClick = { selectTab(SenderTab.Cars.ordinal) }
+                        )
+                        AppDisplayRow(onAppDisplay, showDivider = false)
+                    }
+                }
+            }
+        } else {
+            item(key = "last-empty") {
+                OneUiCardGroup {
+                    OneUiListRow(
+                        "No vehicle connected yet",
+                        summary = "Once you connect to a car or receiver, it will stay here for one-tap reconnect.",
+                        // ONEUI-FALLBACK: history
+                        leadingIcon = painterResource(R.drawable.oui_fallback_history),
+                        leadingCircleColor = OneUi.colors.accent,
+                        showDivider = false
+                    )
+                    Box(Modifier.fillMaxWidth().padding(16.dp)) {
+                        OneUiCapsuleButton("Find a car", Modifier.fillMaxWidth()) { selectTab(SenderTab.Cars.ordinal) }
+                    }
+                }
+            }
+            item(key = "last-empty-preview") {
+                Box(Modifier.padding(top = 10.dp)) {
+                    OneUiCardGroup { AppDisplayRow(onAppDisplay, showDivider = false) }
+                }
+            }
+        }
+    }
+
+    fun LazyListScope.carsTabContent() {
+        if (target != null) {
+            item(key = "cars-session") { SessionCard(stage, target, showing, onStop) }
+        } else if (stage is SessionStage.Error) {
+            item(key = "cars-error") {
+                OneUiCardGroup { OneUiListRow("Last connection failed", summary = stage.reason, showDivider = false) }
+            }
+        }
+        item(key = "bluetooth") {
+            OneUiSectionLabel("Paired over Bluetooth")
+            BluetoothCard(paired, onGrant, onConnect, onPairNewCar)
+        }
+        item(key = "lan") {
+            OneUiSectionLabel("On this Wi-Fi network")
+            LanCard(receivers, address, { address = it }, onConnect)
+        }
+    }
+
+    fun LazyListScope.settingsTabContent(includeLog: Boolean) {
+        item(key = "settings-connection") {
+            OneUiSectionLabel("Connection")
+            OneUiCardGroup {
+                OneUiListRow(
+                    "Wait for car to connect",
+                    summary = "Listen only over Bluetooth; recommended for BMW and Mini",
+                    showDivider = true,
+                    trailing = {
+                        Switch(
+                            checked = listenOnlyBluetooth,
+                            onCheckedChange = onListenOnlyBluetooth,
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.White,
+                                checkedTrackColor = OneUi.colors.accent
+                            )
+                        )
+                    },
+                    onClick = { onListenOnlyBluetooth(!listenOnlyBluetooth) }
+                )
+                OneUiListRow("Forget head units", summary = "Pair again the next time you connect", showDivider = false, onClick = onForget)
+            }
+        }
+        item(key = "settings-preview") {
+            OneUiSectionLabel("Preview")
+            OneUiCardGroup { AppDisplayRow(onAppDisplay, showDivider = false) }
+        }
+        item(key = "settings-updates") {
+            OneUiSectionLabel("App updates")
+            UpdateCard(updateState, onCheckUpdates, onDownloadUpdate)
+        }
+        if (includeLog) {
+            item(key = "settings-log-label") { OneUiSectionLabel("Protocol log") }
+            logLines()
+        }
+    }
+
+    fun LazyListScope.currentTabContent(includeLogInSettings: Boolean) {
+        when (selectedTab) {
+            SenderTab.Last -> lastVehicleTabContent()
+            SenderTab.Cars -> carsTabContent()
+            SenderTab.Settings -> settingsTabContent(includeLog = includeLogInSettings)
+        }
+    }
+
     BoxWithConstraints(Modifier.fillMaxSize().background(OneUi.colors.background)) {
         if (maxWidth >= 600.dp) {
-            Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
-                Row(
-                    Modifier.fillMaxWidth().height(OneUiDimens.ToolbarHeight).padding(start = 24.dp, end = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("CarPlay Sender", style = OneUi.type.toolbarTitle, color = OneUi.colors.onSurface)
-                    Text(
-                        describe(stage), style = OneUi.type.heroSubtitle, color = OneUi.colors.onSurfaceVariant,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(start = 12.dp)
-                    )
-                    Box(
-                        Modifier.size(48.dp).recoilClickable(RecoilKind.Button, CircleShape, onClick = onCopyLog),
-                        contentAlignment = Alignment.Center
-                    ) { Icon(copy.icon, copy.label, tint = OneUi.colors.onSurface, modifier = Modifier.size(24.dp)) }
-                }
-                Row(Modifier.fillMaxSize().padding(horizontal = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    LazyColumn(Modifier.weight(1f).fillMaxHeight(), contentPadding = PaddingValues(bottom = 24.dp)) { controls() }
-                    LazyColumn(Modifier.weight(1f).fillMaxHeight(), contentPadding = PaddingValues(bottom = 24.dp)) {
-                        item(key = "log-label") { OneUiSectionLabel("Protocol log") }
-                        logLines()
+            val expanded = maxWidth >= 840.dp
+            Row(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+                OneUiNavigationSideRail(
+                    items = navItems,
+                    selectedIndex = selectedTab.ordinal,
+                    expanded = expanded,
+                    onSelect = ::selectTab,
+                )
+                Column(Modifier.weight(1f).fillMaxHeight()) {
+                    Row(
+                        Modifier.fillMaxWidth().height(OneUiDimens.ToolbarHeight).padding(start = 16.dp, end = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(heroTitle, style = OneUi.type.toolbarTitle, color = OneUi.colors.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            heroSubtitle,
+                            style = OneUi.type.heroSubtitle,
+                            color = OneUi.colors.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f).padding(start = 12.dp)
+                        )
+                        if (expanded || selectedTab == SenderTab.Settings) {
+                            Box(
+                                Modifier.size(48.dp).recoilClickable(RecoilKind.Button, CircleShape, onClick = onCopyLog),
+                                contentAlignment = Alignment.Center
+                            ) { Icon(copy.icon, copy.label, tint = OneUi.colors.onSurface, modifier = Modifier.size(24.dp)) }
+                        }
+                    }
+                    if (expanded) {
+                        Row(Modifier.fillMaxSize().padding(horizontal = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            LazyColumn(
+                                state = activeListState,
+                                modifier = Modifier.weight(1f).fillMaxHeight(),
+                                contentPadding = PaddingValues(bottom = 24.dp)
+                            ) { currentTabContent(includeLogInSettings = false) }
+                            LazyColumn(
+                                modifier = Modifier.weight(1f).fillMaxHeight(),
+                                contentPadding = PaddingValues(bottom = 24.dp)
+                            ) {
+                                item(key = "wide-log-label") { OneUiSectionLabel("Protocol log") }
+                                logLines()
+                            }
+                        }
+                    } else {
+                        LazyColumn(
+                            state = activeListState,
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(start = 10.dp, end = 10.dp, bottom = 24.dp)
+                        ) { currentTabContent(includeLogInSettings = true) }
                     }
                 }
             }
         } else {
             OneUiHeroScaffold(
-                title = "CarPlay Sender",
-                subtitle = describe(stage),
-                actions = listOf(copy),
-                upIcon = painterResource(R.drawable.oui_fallback_expand_less)
+                title = heroTitle,
+                subtitle = heroSubtitle,
+                actions = tabActions,
+                upIcon = painterResource(R.drawable.oui_fallback_expand_less),
+                hazeState = hazeState,
+                listState = activeListState,
+                bottomBar = { barModifier ->
+                    OneUiFloatingBottomBar(
+                        items = navItems,
+                        selectedIndex = selectedTab.ordinal,
+                        onSelect = ::selectTab,
+                        hazeState = hazeState,
+                        modifier = barModifier,
+                        itemWidth = 84.dp,
+                    )
+                },
             ) {
-                controls()
-                item(key = "log-label") { OneUiSectionLabel("Protocol log") }
-                logLines()
+                currentTabContent(includeLogInSettings = true)
             }
+        }
+    }
+}
+
+/** Adaptive left navigation rail/drawer for medium (>=600dp) and expanded (>=840dp) widths (references/09 §2). */
+@Composable
+private fun OneUiNavigationSideRail(
+    items: List<OneUiNavItem>,
+    selectedIndex: Int,
+    expanded: Boolean,
+    onSelect: (Int) -> Unit,
+) {
+    val c = OneUi.colors
+    val railWidth = if (expanded) 220.dp else 88.dp
+    Column(
+        Modifier
+            .width(railWidth)
+            .fillMaxHeight()
+            .background(c.background)
+            .padding(horizontal = 8.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        if (expanded) {
+            Text(
+                "CarPlay Sender",
+                style = OneUi.type.toolbarTitle,
+                color = c.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)
+            )
+        } else {
+            Spacer(Modifier.height(8.dp))
+        }
+        items.forEachIndexed { index, item ->
+            val selected = index == selectedIndex
+            val shape = RoundedCornerShape(16.dp)
+            if (expanded) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .clip(shape)
+                        .then(if (selected) Modifier.background(c.selectedCapsule, shape) else Modifier)
+                        .recoilClickable(RecoilKind.Button, shape, role = Role.Tab) { onSelect(index) }
+                        .padding(horizontal = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Box(contentAlignment = Alignment.TopEnd) {
+                        Icon(
+                            if (selected) item.selectedIcon else item.icon,
+                            contentDescription = null,
+                            tint = c.onSurface,
+                            modifier = Modifier.size(OneUiDimens.IconSize)
+                        )
+                        if (item.badgeDot) {
+                            Box(Modifier.offset(x = 3.dp, y = (-1).dp).size(6.dp).background(c.accent, CircleShape))
+                        }
+                    }
+                    Text(
+                        item.label,
+                        style = OneUi.type.listPrimary.copy(fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal),
+                        color = c.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            } else {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(56.dp)
+                        .clip(shape)
+                        .then(if (selected) Modifier.background(c.selectedCapsule, shape) else Modifier)
+                        .recoilClickable(RecoilKind.Button, shape, role = Role.Tab) { onSelect(index) },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Box(contentAlignment = Alignment.TopEnd) {
+                        Icon(
+                            if (selected) item.selectedIcon else item.icon,
+                            contentDescription = null,
+                            tint = c.onSurface,
+                            modifier = Modifier.size(OneUiDimens.IconSize)
+                        )
+                        if (item.badgeDot) {
+                            Box(Modifier.offset(x = 3.dp, y = (-1).dp).size(6.dp).background(c.accent, CircleShape))
+                        }
+                    }
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        item.label,
+                        style = OneUi.type.navLabel.copy(fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal),
+                        color = c.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LastVehicleCard(vehicle: LastConnectedVehicle, onReconnect: () -> Unit) {
+    val endpointSummary = when (vehicle.kind) {
+        LastConnectedVehicle.Kind.BLUETOOTH -> "Bluetooth · ${vehicle.addressOrHost}"
+        LastConnectedVehicle.Kind.LAN -> "Wi-Fi · ${vehicle.addressOrHost}:${vehicle.port}"
+    }
+    OneUiCardGroup {
+        OneUiListRow(
+            title = vehicle.name,
+            summary = endpointSummary,
+            leadingIcon = painterResource(R.drawable.oui_list_ic_car),
+            leadingCircleColor = OneUi.colors.accent,
+            showDivider = vehicle.connectedAtMs > 0L
+        )
+        if (vehicle.connectedAtMs > 0L) {
+            OneUiListRow(
+                title = "Last connected",
+                value = formatLastConnected(vehicle.connectedAtMs),
+                showDivider = false
+            )
+        }
+        Box(Modifier.fillMaxWidth().padding(16.dp)) {
+            OneUiCapsuleButton("Reconnect", Modifier.fillMaxWidth(), onClick = onReconnect)
         }
     }
 }
@@ -232,6 +557,7 @@ private fun UpdateCard(
                 )
             }
             state.error?.let { err ->
+                // INFERRED: semantic error tint harmonised with One UI dark/light surfaces.
                 Text(err, style = OneUi.type.caption, color = Color(0xFFFF6B6B), modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp))
             }
             state.statusMessage?.let { msg ->
@@ -359,6 +685,28 @@ private fun LanCard(receivers: List<DiscoveredReceiver>, address: String, onAddr
             )
             OneUiCapsuleButton("Connect", enabled = typed != null) { typed?.let(onConnect) }
         }
+    }
+}
+
+internal fun LastConnectedVehicle.toTarget(): Target = when (kind) {
+    LastConnectedVehicle.Kind.BLUETOOTH -> Target.Bluetooth(name, addressOrHost)
+    LastConnectedVehicle.Kind.LAN -> Target.Lan(name, addressOrHost, port)
+}
+
+private fun vehicleChannelLabel(kind: LastConnectedVehicle.Kind): String = when (kind) {
+    LastConnectedVehicle.Kind.BLUETOOTH -> "Bluetooth"
+    LastConnectedVehicle.Kind.LAN -> "Wi-Fi"
+}
+
+internal fun formatLastConnected(timestampMs: Long, nowMs: Long = System.currentTimeMillis()): String {
+    val then = Calendar.getInstance().apply { timeInMillis = timestampMs }
+    val now = Calendar.getInstance().apply { timeInMillis = nowMs }
+    val sameDay = then.get(Calendar.YEAR) == now.get(Calendar.YEAR) &&
+        then.get(Calendar.DAY_OF_YEAR) == now.get(Calendar.DAY_OF_YEAR)
+    return if (sameDay) {
+        "Today, ${SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(timestampMs))}"
+    } else {
+        SimpleDateFormat("dd MMM, HH:mm", Locale.getDefault()).format(Date(timestampMs))
     }
 }
 

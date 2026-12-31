@@ -10,6 +10,17 @@ import dev.carplaysender.protocol.session.PairingStore
 import java.security.SecureRandom
 import java.util.UUID
 
+/** Last vehicle that successfully established a CarPlay session. */
+data class LastConnectedVehicle(
+    val kind: Kind,
+    val name: String,
+    val addressOrHost: String,
+    val port: Int = 7000,
+    val connectedAtMs: Long = 0L,
+) {
+    enum class Kind { BLUETOOTH, LAN }
+}
+
 /** This phone's CarPlay identity and the head units it has paired with, in app-private storage. */
 class SenderStore(context: Context) : PairingStore {
     private val prefs = context.getSharedPreferences("sender_identity", Context.MODE_PRIVATE)
@@ -55,6 +66,35 @@ class SenderStore(context: Context) : PairingStore {
     var listenOnlyBluetooth: Boolean
         get() = prefs.getBoolean("listen_only_bt", false)
         set(value) { prefs.edit().putBoolean("listen_only_bt", value).apply() }
+
+    /** Most recently connected head unit (Bluetooth MAC or LAN host:port). */
+    var lastConnectedVehicle: LastConnectedVehicle?
+        get() {
+            val kindName = prefs.getString("last_vehicle_kind", null) ?: return null
+            val kind = runCatching { LastConnectedVehicle.Kind.valueOf(kindName) }.getOrNull() ?: return null
+            val name = prefs.getString("last_vehicle_name", null)?.takeIf { it.isNotBlank() } ?: return null
+            val addr = prefs.getString("last_vehicle_addr", null)?.takeIf { it.isNotBlank() } ?: return null
+            val port = prefs.getInt("last_vehicle_port", 7000)
+            val ts = prefs.getLong("last_vehicle_ts", 0L)
+            return LastConnectedVehicle(kind, name, addr, port, ts)
+        }
+        set(value) {
+            val editor = prefs.edit()
+            if (value == null) {
+                editor.remove("last_vehicle_kind")
+                    .remove("last_vehicle_name")
+                    .remove("last_vehicle_addr")
+                    .remove("last_vehicle_port")
+                    .remove("last_vehicle_ts")
+            } else {
+                editor.putString("last_vehicle_kind", value.kind.name)
+                    .putString("last_vehicle_name", value.name)
+                    .putString("last_vehicle_addr", value.addressOrHost)
+                    .putInt("last_vehicle_port", value.port)
+                    .putLong("last_vehicle_ts", value.connectedAtMs)
+            }
+            editor.apply()
+        }
 
     private fun bytes(key: String) = prefs.getString(key, null)?.let { Base64.decode(it, Base64.NO_WRAP) }
     private fun encode(value: ByteArray) = Base64.encodeToString(value, Base64.NO_WRAP)

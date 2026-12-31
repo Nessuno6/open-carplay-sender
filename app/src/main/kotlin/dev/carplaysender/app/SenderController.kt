@@ -32,6 +32,7 @@ import dev.carplaysender.shizuku.ShizukuDisplaySource
 import dev.carplaysender.shizuku.ShizukuState
 import dev.carplaysender.transport.BluetoothBootstrapLink
 import dev.carplaysender.transport.CarNetwork
+import dev.carplaysender.transport.LastConnectedVehicle
 import dev.carplaysender.transport.ScreenEncoder
 import dev.carplaysender.transport.SenderStore
 import kotlinx.coroutines.CancellationException
@@ -71,9 +72,11 @@ class SenderController(private val context: Context, private val shizuku: Shizuk
     private val _stage = MutableStateFlow<SessionStage>(SessionStage.Idle)
     private val _log = MutableStateFlow<List<ProtocolLogEntry>>(emptyList())
     private val _listenOnlyBluetooth = MutableStateFlow(store.listenOnlyBluetooth)
+    private val _lastVehicle = MutableStateFlow(store.lastConnectedVehicle)
     val stage: StateFlow<SessionStage> = _stage.asStateFlow()
     val log: StateFlow<List<ProtocolLogEntry>> = _log.asStateFlow()
     val listenOnlyBluetooth: StateFlow<Boolean> = _listenOnlyBluetooth.asStateFlow()
+    val lastVehicle: StateFlow<LastConnectedVehicle?> = _lastVehicle.asStateFlow()
     val target = MutableStateFlow<Target?>(null)
 
     /** What the car shows right now, in words for the user; null before the picture starts. */
@@ -94,6 +97,11 @@ class SenderController(private val context: Context, private val shizuku: Shizuk
         protocolLog.info("PAIR", "Forgot all paired head units")
     }
 
+    private fun rememberVehicle(vehicle: LastConnectedVehicle) {
+        store.lastConnectedVehicle = vehicle
+        _lastVehicle.value = vehicle
+    }
+
     /** Connects to [target] until cancelled. Bluetooth targets are waited for again after each session. */
     suspend fun run(target: Target) = withContext(Dispatchers.Default) { // encryption and pairing are too heavy for the main thread
         this@SenderController.target.value = target
@@ -102,7 +110,12 @@ class SenderController(private val context: Context, private val shizuku: Shizuk
             while (true) {
                 try {
                     when (target) {
-                        is Target.Lan -> session(CarNetwork(context, protocolLog), resolve(target.host), target.port)
+                        is Target.Lan -> session(
+                            network = CarNetwork(context, protocolLog),
+                            host = resolve(target.host),
+                            port = target.port,
+                            vehicle = LastConnectedVehicle(LastConnectedVehicle.Kind.LAN, target.name, target.host, target.port)
+                        )
                         is Target.Bluetooth -> bluetoothSession(target)
                         Target.PairNewCar -> pairNewCarSession()
                     }
@@ -134,7 +147,7 @@ class SenderController(private val context: Context, private val shizuku: Shizuk
             adapter.getRemoteDevice(target.address),
             listenOnly = _listenOnlyBluetooth.value
         )
-        bootstrapAndSession(target.name, link)
+        bootstrapAndSession(target.name, target.address, link)
     }
 
     @SuppressLint("MissingPermission") // the UI checks BLUETOOTH_CONNECT before starting pairing mode
@@ -144,10 +157,10 @@ class SenderController(private val context: Context, private val shizuku: Shizuk
         if (!adapter.isEnabled) throw IOException("Bluetooth is off")
         _stage.value = SessionStage.BluetoothIap2("Waiting for a new car to pair")
         val (device, link) = BluetoothBootstrapLink(adapter, protocolLog).acceptAny()
-        bootstrapAndSession(device.name ?: device.address, link)
+        bootstrapAndSession(device.name ?: device.address, device.address, link)
     }
 
-    private suspend fun bootstrapAndSession(unitName: String, link: ByteStreamTransport) {
+    private suspend fun bootstrapAndSession(unitName: String, btAddress: String, link: ByteStreamTransport) {
         val network = CarNetwork(context, protocolLog)
         try {
             _stage.value = SessionStage.BluetoothIap2("Setting up with $unitName")
@@ -164,7 +177,13 @@ class SenderController(private val context: Context, private val shizuku: Shizuk
                 }
                 _stage.value = SessionStage.WifiHandoff(endpoint.wifi.ssid)
                 network.connectToCarAp(endpoint.wifi)
-                session(network, chooseHost(endpoint, network), endpoint.port, endpoint.publicKey)
+                session(
+                    network = network,
+                    host = chooseHost(endpoint, network),
+                    port = endpoint.port,
+                    expectedKey = endpoint.publicKey,
+                    vehicle = LastConnectedVehicle(LastConnectedVehicle.Kind.BLUETOOTH, unitName, btAddress)
+                )
                 service.cancel()
             }
         } finally {
@@ -186,8 +205,14 @@ class SenderController(private val context: Context, private val shizuku: Shizuk
         InetAddress.getByName(host).hostAddress ?: throw IOException("No address for $host")
     }
 
-    private suspend fun session(network: CarNetwork, host: String, port: Int, expectedKey: ByteArray? = null) {
-        val screen = Screen()
+    private suspend fun session(
+        network: CarNetwork,
+        host: String,
+        port: Int,
+        expectedKey: ByteArray? = null,
+        vehicle: LastConnectedVehicle? = null
+    ) {
+        val screen = Screen(vehicle)
         val sender = SenderDescription(deviceName(), store.deviceId, Build.VERSION.RELEASE)
         try {
             coroutineScope {
@@ -209,7 +234,7 @@ class SenderController(private val context: Context, private val shizuku: Shizuk
      * Feeds one session's encoder. Shows real apps while Shizuku is available and our own
      * dashboard while it is not, switching in either direction without interrupting the video.
      */
-    private inner class Screen : SessionDelegate {
+    private inner class Screen(private val vehicle: LastConnectedVehicle?) : SessionDelegate {
         val failure = CompletableDeferred<Nothing>()
         private val display = CompletableDeferred<DisplayConfig>()
         private val mutex = Mutex()
@@ -230,6 +255,14 @@ class SenderController(private val context: Context, private val shizuku: Shizuk
 
         override suspend fun onSessionReady(info: ReceiverInfo, control: SessionControl): Unit = mutex.withLock {
             if (closed) return@withLock
+            vehicle?.let { v ->
+                val resolvedName = if (v.kind == LastConnectedVehicle.Kind.LAN && v.name == v.addressOrHost && info.name.isNotBlank()) {
+                    info.name
+                } else {
+                    v.name
+                }
+                rememberVehicle(v.copy(name = resolvedName, connectedAtMs = System.currentTimeMillis()))
+            }
             val assistantPkg = (source as? AppsCarScreen)?.assistantPackage ?: defaultAssistantPackage()
             val controller = CarAudioController(context, control, assistantPkg) { protocolLog.info("AUDIO", it) }
             audio = controller

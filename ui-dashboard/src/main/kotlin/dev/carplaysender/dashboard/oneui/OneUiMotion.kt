@@ -38,7 +38,7 @@ object OneUiDuration {
     const val PopEnter = 400; const val PopExit = 400
     const val PopupEnter = 350; const val PopupAlpha = 200; const val PopupExit = 200
     const val Dialog = 300; const val DialogAlphaIn = 150; const val DialogAlphaOut = 100
-    const val RecoilPress = 100; const val RecoilRelease = 350
+    const val RecoilPress = 100; const val RecoilRelease = 350; const val NavIconAnim = 350
     const val Short = 150; const val Default = 220; const val Switch = 250; const val GoToTop = 200
 }
 
