@@ -391,4 +391,32 @@ class CarPlaySessionTest {
         receiver.endSession()
         withTimeout(5_000) { running.await() }
     }
+
+    @Test
+    fun `video stream sends plaintext opcode 5 and opcode 2 heartbeats without shifting frame nonce`() = runBlocking {
+        val delegate = Delegate()
+        val running = async(Dispatchers.Default) { session(delegate).run("127.0.0.1", receiver.port) }
+        val (_, video) = withTimeout(10_000) { delegate.ready.await() }
+
+        val stats = dev.carplaysender.protocol.bplist.BplistEncoder.encode(
+            PlistValue.PDict(mapOf("encoderCurrentFPS" to PlistValue.PReal(30.0)))
+        )
+        video.submitHeartbeat(stats)
+        video.submitHeartbeat(null)
+        video.submitFrame(startCode(0x65, 1, 2, 3), true)
+
+        val hb5 = receiver.video.next()
+        assertEquals(CarPlayVideoHeader.OPCODE_HEARTBEAT_WITH_BODY, hb5.first)
+        assertArrayEquals(stats, hb5.second)
+        val hb2 = receiver.video.next()
+        assertEquals(CarPlayVideoHeader.OPCODE_HEARTBEAT, hb2.first)
+        assertEquals(0, hb2.second.size)
+        val frame = receiver.video.next()
+        assertEquals(CarPlayVideoHeader.OPCODE_VIDEO_FRAME, frame.first)
+        assertArrayEquals(byteArrayOf(0, 0, 0, 4, 0x65, 1, 2, 3), frame.second)
+        assertEquals(2L, video.sentHeartbeats)
+
+        receiver.endSession()
+        withTimeout(5_000) { running.await() }
+    }
 }

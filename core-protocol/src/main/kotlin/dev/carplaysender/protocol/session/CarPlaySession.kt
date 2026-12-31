@@ -5,6 +5,7 @@ import dev.carplaysender.protocol.api.ByteStreamTransport
 import dev.carplaysender.protocol.api.DisplayConfig
 import dev.carplaysender.protocol.api.NetworkBinder
 import dev.carplaysender.protocol.api.SessionStage
+import dev.carplaysender.protocol.bplist.BplistEncoder
 import dev.carplaysender.protocol.bplist.PlistValue
 import dev.carplaysender.protocol.crypto.AccessoryIdentity
 import dev.carplaysender.protocol.crypto.ControllerIdentity
@@ -346,12 +347,26 @@ class CarPlaySession(
         suspend fun connect(port: Int) = network.openTcp(host, port).also(transports::add)
         try {
             coroutineScope {
-                val timing = TimingServer(udp, clock, host)
+                val timing = TimingServer(udp, clock, host) { peer, peerPort ->
+                    log.info("TIMING", "Clock sync active with $peer:$peerPort")
+                }
                 launch { timing.serve() }
 
                 onStage(SessionStage.RtspSetup("SETUP session"))
                 val setup = rtsp.request("SETUP", sessionPath, sessionParameters(timing.port)).bodyAsPlist() as? PlistValue.PDict
                 log.info("SETUP", "Session: ${ReceiverInfo.summarize(setup)}")
+                val keepAlivePort = setup?.int("keepAlivePort")?.takeIf { it in 1..65535 }?.toInt()
+                if (keepAlivePort != null) {
+                    val keepAliveUdp = network.openUdp().also(transports::add)
+                    launch {
+                        val ping = ByteArray(4)
+                        log.info("KEEPALIVE", "UDP keepAlive -> $host:$keepAlivePort")
+                        while (true) {
+                            runCatching { keepAliveUdp.send(host, keepAlivePort, ping) }
+                            delay(UDP_KEEPALIVE_MS)
+                        }
+                    }
+                }
                 try {
                     // If the receiver withheld `displays` before session SETUP, re-check now (and inspect SETUP reply).
                     var mergedInfoPlist = initialInfoPlist
@@ -363,6 +378,9 @@ class CarPlaySession(
                                 mergedInfoPlist = PlistValue.PDict(LinkedHashMap(mergedInfoPlist.entries).apply { putAll(afterSetup.entries) })
                             }
                         }
+                    }
+                    mergedInfoPlist.dict("modes")?.let { modes ->
+                        log.info("MODES", "Head unit modes: ${formatModes(modes)}")
                     }
                     val info = if (ReceiverInfo.hasDisplay(mergedInfoPlist)) {
                         ReceiverInfo.parse(mergedInfoPlist)
@@ -395,7 +413,13 @@ class CarPlaySession(
                     }.also(transports::add)
                     launch {
                         try {
-                            Iap2Tunnel(iap2Commands, log, logTag = "IAP2-CMD").run()
+                            Iap2Tunnel(
+                                iap2Commands,
+                                log,
+                                logTag = "IAP2-CMD",
+                                deviceUuid = identity.id,
+                                deviceName = sender.name
+                            ).run()
                         } catch (e: IOException) {
                             log.info("IAP2-CMD", "Closed: ${e.message}")
                         }
@@ -444,7 +468,7 @@ class CarPlaySession(
 
                         log.info("SESSION", "Ended by the head unit (${ended.await()})")
                     } finally {
-                        log.info("VIDEO", "Stream totals: ${video.sentFrames} frames (${video.sentBytes / 1024} KB), dropped=${video.droppedFrames}")
+                        log.info("VIDEO", "Stream totals: ${video.sentFrames} frames (${video.sentBytes / 1024} KB), heartbeats=${video.sentHeartbeats}, dropped=${video.droppedFrames}")
                         audioControl.closeAll()
                     }
                 } finally {
@@ -473,11 +497,12 @@ class CarPlaySession(
                 loggedFirstFrames = true
                 log.info("VIDEO", "Streaming active: $totalFrames frames (${totalBytes / 1024} KB), dropped=${video.droppedFrames}")
             }
+            val fps = ((totalFrames - frames) * 1000f / FEEDBACK_MS).coerceAtLeast(0f)
             onStage(
                 SessionStage.Streaming(
                     receiverName = info.name,
                     display = info.mainDisplay,
-                    videoFps = (totalFrames - frames) * 1000f / FEEDBACK_MS,
+                    videoFps = fps,
                     videoBitrateKbps = ((totalBytes - bytes) * 8 / FEEDBACK_MS).toInt(),
                     droppedFrames = video.droppedFrames
                 )
@@ -485,10 +510,38 @@ class CarPlaySession(
             frames = totalFrames
             bytes = totalBytes
             delay(FEEDBACK_MS)
+            // CarPlay head units (such as BMW/Mini EntryEVO with keepAliveSendStatsAsBody=true)
+            // require a periodic screen-stream keepalive (opcode 5 with stats bplist, or opcode 2)
+            // in addition to RTSP POST /feedback, or they drop the session after ~10 seconds.
+            val intervalFps = ((video.sentFrames - frames) * 1000.0 / FEEDBACK_MS).coerceAtLeast(0.0)
+            val keepAliveBody = if (info.keepAliveSendStatsAsBody) {
+                BplistEncoder.encode(
+                    PlistValue.PDict(
+                        linkedMapOf(
+                            "txUsageAvg" to PlistValue.PReal(0.0),
+                            "encoderCurrentFPS" to PlistValue.PReal(intervalFps),
+                            "sentFramesAvg" to PlistValue.PReal(intervalFps),
+                            "queuedFramesAvg" to PlistValue.PReal(0.0),
+                            "lossAvg" to PlistValue.PReal(0.0)
+                        )
+                    )
+                )
+            } else null
+            video.submitHeartbeat(keepAliveBody)
             // Cancelling a request part-way would close the connection TEARDOWN still needs. The long
             // timeout rides out Wi-Fi stalls: receivers themselves wait about 20 s before giving up.
             withContext(NonCancellable) { rtsp.request("POST", "/feedback", quiet = true, timeoutMs = FEEDBACK_TIMEOUT_MS) }
         }
+    }
+
+    private fun formatModes(modes: PlistValue.PDict): String {
+        val res = modes.array("resources").orEmpty().filterIsInstance<PlistValue.PDict>().joinToString(",") { r ->
+            "r${r.int("resourceID")}=e${r.int("entity")}/p${r.int("permanentEntity")}"
+        }
+        val apps = modes.array("appStates").orEmpty().filterIsInstance<PlistValue.PDict>().joinToString(",") { a ->
+            "a${a.int("appStateID")}=e${a.int("entity")}"
+        }
+        return "resources=[$res] appStates=[$apps]"
     }
 
     private fun handleCommand(info: ReceiverInfo, type: String, body: PlistValue.PDict, iap2Commands: Iap2CommandTransport) {
@@ -627,7 +680,7 @@ class CarPlaySession(
         )
         scope.launch {
             try {
-                Iap2Tunnel(encrypted, log).run()
+                Iap2Tunnel(encrypted, log, deviceUuid = identity.id, deviceName = sender.name).run()
             } catch (e: IOException) {
                 log.info("IAP2-WIFI", "Tunnel closed: ${e.message}")
             }
@@ -824,7 +877,12 @@ class CarPlaySession(
 
         private suspend fun sendCommand(type: String, params: PlistValue.PDict) {
             val plist = PlistValue.PDict(linkedMapOf("type" to PlistValue.PString(type), "params" to params))
-            rtsp.request("POST", "/command", plist)
+            val reply = rtsp.request("POST", "/command", plist)
+            if (type == "modesChanged" && reply.body.isNotEmpty()) {
+                runCatching { reply.bodyAsPlist() }.onSuccess { parsed ->
+                    log.info("MODES", "modesChanged reply: ${ReceiverInfo.summarize(parsed)}")
+                }
+            }
         }
     }
 
@@ -841,7 +899,8 @@ class CarPlaySession(
         const val PROTOCOL_VERSION = "980.67.2"
         const val STREAM_IAP2 = 130L
         const val IAP2_CLIENT_TYPE_UUID = "E9459FD0-BCAD-4C45-820F-1E72447EF2F2"
-        const val FEEDBACK_MS = 2_000L
+        const val FEEDBACK_MS = 1_000L
+        const val UDP_KEEPALIVE_MS = 5_000L
         const val FEEDBACK_TIMEOUT_MS = 20_000L
         const val TEARDOWN_MS = 1_000L
         val FALLBACK_DISPLAY = DisplayConfig(

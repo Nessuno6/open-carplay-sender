@@ -21,16 +21,28 @@ class MediaClock(private val nanoTime: () -> Long = System::nanoTime) {
 }
 
 /** Answers the head unit's clock-sync requests so it can follow [clock]. */
-class TimingServer(private val socket: DatagramTransport, private val clock: MediaClock, private val peerHost: String) {
+class TimingServer(
+    private val socket: DatagramTransport,
+    private val clock: MediaClock,
+    private val peerHost: String,
+    private val onFirstSync: ((String, Int) -> Unit)? = null
+) {
     val port: Int get() = socket.localPort
 
     suspend fun serve(): Nothing {
         val buffer = ByteArray(128)
+        var notified = false
         while (true) {
             val packet = socket.receive(buffer)
             val received = clock.nowNtp()
             if (packet.host != peerHost) continue
-            reply(buffer.copyOf(packet.length), received)?.let { socket.send(packet.host, packet.port, it) }
+            reply(buffer.copyOf(packet.length), received)?.let {
+                socket.send(packet.host, packet.port, it)
+                if (!notified) {
+                    notified = true
+                    onFirstSync?.invoke(packet.host, packet.port)
+                }
+            }
         }
     }
 

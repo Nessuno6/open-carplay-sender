@@ -28,7 +28,9 @@ class ReceiverInfo(
     /** Input devices whose descriptor could not be parsed, for the log. */
     val rejectedHidDevices: List<String>,
     val audioFormats: List<AudioFormatEntry> = emptyList(),
-    val audioLatencies: List<AudioLatencyEntry> = emptyList()
+    val audioLatencies: List<AudioLatencyEntry> = emptyList(),
+    val keepAliveSendStatsAsBody: Boolean = false,
+    val keepAliveLowPower: Boolean = false
 ) {
     val hidDeviceCount: Int get() = hidDevices.size
     val supportsAudio: Boolean get() = audioFormats.isNotEmpty()
@@ -201,7 +203,9 @@ class ReceiverInfo(
                 hidDevices = hid,
                 rejectedHidDevices = rejected,
                 audioFormats = audioFormats,
-                audioLatencies = audioLatencies
+                audioLatencies = audioLatencies,
+                keepAliveSendStatsAsBody = info.bool("keepAliveSendStatsAsBody") ?: false,
+                keepAliveLowPower = info.bool("keepAliveLowPower") ?: false
             )
         }
 

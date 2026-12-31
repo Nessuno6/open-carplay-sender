@@ -25,6 +25,7 @@ class VideoStream(
     @Volatile var sentFrames = 0L; private set
     @Volatile var sentBytes = 0L; private set
     @Volatile var droppedFrames = 0L; private set
+    @Volatile var sentHeartbeats = 0L; private set
 
     /** Submits the stream's parameter sets (raw NAL units, no start codes). */
     @Synchronized
@@ -57,6 +58,21 @@ class VideoStream(
         }
     }
 
+    /**
+     * Submits a plaintext screen-stream keepalive packet (`opcode=5` with stats bplist when
+     * [statsBody] is non-null, or `opcode=2` empty keepalive otherwise). Never encrypted and
+     * never advances the ChaCha20 frame nonce.
+     */
+    @Synchronized
+    fun submitHeartbeat(statsBody: ByteArray? = null) {
+        val packet = if (statsBody != null) {
+            Packet(CarPlayVideoHeader.OPCODE_HEARTBEAT_WITH_BODY, statsBody, clock.nowNtp())
+        } else {
+            Packet(CarPlayVideoHeader.OPCODE_HEARTBEAT, ByteArray(0), clock.nowNtp())
+        }
+        queue.trySend(packet)
+    }
+
     suspend fun run() {
         try {
             for (packet in queue) {
@@ -64,7 +80,11 @@ class VideoStream(
                 transport.write(wire)
                 transport.flush()
                 sentBytes += wire.size
-                if (packet.opcode == CarPlayVideoHeader.OPCODE_VIDEO_FRAME) sentFrames++
+                when (packet.opcode) {
+                    CarPlayVideoHeader.OPCODE_VIDEO_FRAME -> sentFrames++
+                    CarPlayVideoHeader.OPCODE_HEARTBEAT,
+                    CarPlayVideoHeader.OPCODE_HEARTBEAT_WITH_BODY -> sentHeartbeats++
+                }
             }
         } finally {
             queue.close()

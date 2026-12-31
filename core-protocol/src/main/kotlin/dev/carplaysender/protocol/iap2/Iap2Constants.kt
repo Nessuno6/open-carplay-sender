@@ -57,6 +57,10 @@ object Iap2Constants {
     /** Accessory -> device: the head unit's AP credentials, see WIFI_CONFIG_PARAM_*. */
     const val MSG_ACCESSORY_WIFI_CONFIG = 0x5703
 
+    /** Device -> accessory: param 0 (UTF-8 null-terminated) is the device name. */
+    const val MSG_DEVICE_INFO_UPDATE = 0x4E09
+    /** Device -> accessory: param 0 (UTF-8 null-terminated) is the device language (e.g. "en"). */
+    const val MSG_DEVICE_LANGUAGE_UPDATE = 0x4E0A
     /** Device -> accessory: param 0 (UTF-8 null-terminated) is a session UUID identifying this phone across transports. */
     const val MSG_DEVICE_UUID_UPDATE = 0x4E0C
     /** Device -> accessory: param 0 (u8) is 1 when wireless CarPlay is available. */

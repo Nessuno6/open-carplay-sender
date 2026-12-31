@@ -15,7 +15,9 @@ import java.security.cert.CertificateFactory
 class Iap2Tunnel(
     transport: ByteStreamTransport,
     private val log: ProtocolLog,
-    private val logTag: String = "IAP2-WIFI"
+    private val logTag: String = "IAP2-WIFI",
+    private val deviceUuid: String? = null,
+    private val deviceName: String? = null
 ) {
     private val link = Iap2DeviceLink(transport, log, logTag)
 
@@ -27,17 +29,20 @@ class Iap2Tunnel(
         send(Iap2Constants.MSG_START_IDENTIFICATION)
         val ident = await(Iap2Constants.MSG_IDENTIFICATION_INFO)
         val name = ident.param(0)?.asUtf8String() ?: "CarPlay accessory"
-        fun formatMsgIds(paramId: Int): String {
-            val d = ident.param(paramId)?.data ?: return "none"
-            val ids = buildList {
+        fun parseMsgIds(paramId: Int): Set<Int> {
+            val d = ident.param(paramId)?.data ?: return emptySet()
+            return buildSet {
                 for (i in 0 until d.size - 1 step 2) {
                     add(((d[i].toInt() and 0xFF) shl 8) or (d[i + 1].toInt() and 0xFF))
                 }
             }
-            return if (ids.isEmpty()) "none" else ids.joinToString(",") { "0x%04X".format(it) }
         }
+        fun formatMsgIds(ids: Set<Int>): String =
+            if (ids.isEmpty()) "none" else ids.joinToString(",") { "0x%04X".format(it) }
+        val sentByAcc = parseMsgIds(6)
+        val rxFromDev = parseMsgIds(7)
         send(Iap2Constants.MSG_IDENTIFICATION_ACCEPTED)
-        log.info(logTag, "Identified $name [sentByAcc=${formatMsgIds(6)} | rxFromDev=${formatMsgIds(7)}]")
+        log.info(logTag, "Identified $name [sentByAcc=${formatMsgIds(sentByAcc)} | rxFromDev=${formatMsgIds(rxFromDev)}]")
 
         send(Iap2Constants.MSG_REQUEST_AUTH_CERT)
         val certificate = await(Iap2Constants.MSG_AUTH_CERT).param(0)?.data ?: ByteArray(0)
@@ -46,6 +51,18 @@ class Iap2Tunnel(
         await(Iap2Constants.MSG_AUTH_RESPONSE)
         send(Iap2Constants.MSG_AUTH_SUCCEEDED)
         log.info(logTag, "Authenticated $name")
+
+        // Report device identity updates explicitly requested in rxFromDev so head units
+        // (such as BMW/Mini EntryEVO) can correlate the Wi-Fi CarPlay session with Bluetooth.
+        if (Iap2Constants.MSG_DEVICE_UUID_UPDATE in rxFromDev && !deviceUuid.isNullOrEmpty()) {
+            send(Iap2Constants.MSG_DEVICE_UUID_UPDATE, Iap2Param(0, deviceUuid.toByteArray(Charsets.UTF_8) + 0))
+        }
+        if (Iap2Constants.MSG_DEVICE_INFO_UPDATE in rxFromDev && !deviceName.isNullOrEmpty()) {
+            send(Iap2Constants.MSG_DEVICE_INFO_UPDATE, Iap2Param(0, deviceName.toByteArray(Charsets.UTF_8) + 0))
+        }
+        if (Iap2Constants.MSG_DEVICE_LANGUAGE_UPDATE in rxFromDev) {
+            send(Iap2Constants.MSG_DEVICE_LANGUAGE_UPDATE, Iap2Param(0, "en".toByteArray(Charsets.UTF_8) + 0))
+        }
 
         while (true) {
             val msg = link.receive()

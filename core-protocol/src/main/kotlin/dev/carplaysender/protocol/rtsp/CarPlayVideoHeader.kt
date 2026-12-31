@@ -30,6 +30,7 @@ data class CarPlayVideoHeader(
         const val OPCODE_VIDEO_FRAME = 0
         const val OPCODE_CODEC_DATA = 1
         const val OPCODE_HEARTBEAT = 2
+        const val OPCODE_HEARTBEAT_WITH_BODY = 5
 
         fun decode(bytes: ByteArray): CarPlayVideoHeader {
             require(bytes.size >= HEADER_SIZE) { "Video header requires 128 bytes" }
