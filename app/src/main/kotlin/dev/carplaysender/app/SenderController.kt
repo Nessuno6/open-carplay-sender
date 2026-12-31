@@ -272,6 +272,9 @@ class SenderController(
 
     private suspend fun bootstrapAndSession(unitName: String, btAddress: String, link: ByteStreamTransport) {
         val network = CarNetwork(context, protocolLog)
+        // Keep Shizuku bound across the whole Bluetooth -> Wi-Fi -> CarPlay lifecycle so
+        // CarDisplayService is already warm when video starts (no open -> close -> reopen thrash).
+        withContext(NonCancellable + Dispatchers.Main) { shizuku.open() }
         try {
             _stage.value = SessionStage.BluetoothIap2("Setting up with $unitName")
             val bootstrap = Iap2Bootstrap(link, store.identity.id, protocolLog)
@@ -305,6 +308,7 @@ class SenderController(
             withContext(NonCancellable) {
                 link.close()
                 network.release()
+                withContext(Dispatchers.Main) { shizuku.close() }
             }
         }
     }
@@ -552,6 +556,9 @@ class SenderController(
                 shizuku.state.collectLatest { state ->
                     // Starting or restarting the service takes a moment; do not flash the dashboard meanwhile.
                     if (state == ShizukuState.Connecting) delay(CONNECTING_MS)
+                    if (state !is ShizukuState.Ready) {
+                        protocolLog.info("SHIZUKU", "State: ${state::class.simpleName}")
+                    }
                     withContext(NonCancellable) { mutex.withLock { show(config, (state as? ShizukuState.Ready)?.service) } }
                 }
             } finally {

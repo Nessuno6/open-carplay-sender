@@ -55,6 +55,10 @@ class CarAudioController(
     private var service: ICarDisplayService? = null
     private var captureJobs: List<Job> = emptyList()
     private var mediaSuppressed = AtomicBoolean(false)
+    @Volatile private var screenEntity: Int = CarPlayAudio.ENTITY_CONTROLLER
+    @Volatile private var screenPermanentEntity: Int = CarPlayAudio.ENTITY_CONTROLLER
+    @Volatile private var audioEntity: Int = CarPlayAudio.ENTITY_ACCESSORY
+    @Volatile private var audioPermanentEntity: Int = CarPlayAudio.ENTITY_ACCESSORY
     private val activeVoiceJob = AtomicReference<Job?>(null)
     private class VoiceChunk(val pcm: ByteArray, val audible: Boolean)
     private data class VoiceSink(val channel: Channel<VoiceChunk>, val sampleRate: Int, val channels: Int)
@@ -122,29 +126,56 @@ class CarAudioController(
     }
 
     fun onChangeModes(request: ModeChangeRequest) {
-        val audioTransfer = request.resources.firstOrNull { it.resourceId == CarPlayAudio.RESOURCE_AUDIO } ?: return
+        val screenTransfer = request.resources.firstOrNull { it.resourceId == CarPlayAudio.RESOURCE_SCREEN }
+        val audioTransfer = request.resources.firstOrNull { it.resourceId == CarPlayAudio.RESOURCE_AUDIO }
+        if (screenTransfer == null && audioTransfer == null) return
         scope.launch {
-            when (audioTransfer.transferType) {
-                CarPlayAudio.TRANSFER_TAKE, CarPlayAudio.TRANSFER_BORROW -> {
-                    mediaSuppressed.set(true)
-                    log("Car took audio ownership; suspending media stream")
-                    runCatching {
-                        control.sendModesChanged(
-                            audioEntity = CarPlayAudio.ENTITY_ACCESSORY,
-                            audioPermanentEntity = CarPlayAudio.ENTITY_ACCESSORY
-                        )
+            if (screenTransfer != null) {
+                when (screenTransfer.transferType) {
+                    CarPlayAudio.TRANSFER_TAKE -> {
+                        screenEntity = CarPlayAudio.ENTITY_ACCESSORY
+                        screenPermanentEntity = CarPlayAudio.ENTITY_ACCESSORY
+                        log("Car took screen ownership")
+                    }
+                    CarPlayAudio.TRANSFER_BORROW -> {
+                        screenEntity = CarPlayAudio.ENTITY_ACCESSORY
+                        log("Car borrowed screen ownership")
+                    }
+                    CarPlayAudio.TRANSFER_UNTAKE, CarPlayAudio.TRANSFER_UNBORROW -> {
+                        screenEntity = CarPlayAudio.ENTITY_CONTROLLER
+                        screenPermanentEntity = CarPlayAudio.ENTITY_CONTROLLER
+                        log("Car returned screen ownership")
                     }
                 }
-                CarPlayAudio.TRANSFER_UNTAKE, CarPlayAudio.TRANSFER_UNBORROW -> {
-                    mediaSuppressed.set(false)
-                    log("Car returned audio ownership")
-                    runCatching {
-                        control.sendModesChanged(
-                            audioEntity = CarPlayAudio.ENTITY_CONTROLLER,
-                            audioPermanentEntity = CarPlayAudio.ENTITY_CONTROLLER
-                        )
+            }
+            if (audioTransfer != null) {
+                when (audioTransfer.transferType) {
+                    CarPlayAudio.TRANSFER_TAKE -> {
+                        mediaSuppressed.set(true)
+                        audioEntity = CarPlayAudio.ENTITY_ACCESSORY
+                        audioPermanentEntity = CarPlayAudio.ENTITY_ACCESSORY
+                        log("Car took audio ownership; suspending media stream")
+                    }
+                    CarPlayAudio.TRANSFER_BORROW -> {
+                        mediaSuppressed.set(true)
+                        audioEntity = CarPlayAudio.ENTITY_ACCESSORY
+                        log("Car borrowed audio ownership; suspending media stream")
+                    }
+                    CarPlayAudio.TRANSFER_UNTAKE, CarPlayAudio.TRANSFER_UNBORROW -> {
+                        mediaSuppressed.set(false)
+                        audioEntity = CarPlayAudio.ENTITY_CONTROLLER
+                        audioPermanentEntity = CarPlayAudio.ENTITY_CONTROLLER
+                        log("Car returned audio ownership")
                     }
                 }
+            }
+            runCatching {
+                control.sendModesChanged(
+                    audioEntity = audioEntity,
+                    audioPermanentEntity = audioPermanentEntity,
+                    screenEntity = screenEntity,
+                    screenPermanentEntity = screenPermanentEntity
+                )
             }
         }
     }

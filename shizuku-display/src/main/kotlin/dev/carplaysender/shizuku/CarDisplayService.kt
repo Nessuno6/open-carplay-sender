@@ -90,8 +90,36 @@ class CarDisplayService(private val base: Context) : ICarDisplayService.Stub() {
     private fun find(displayId: Int): VirtualDisplay? = display?.takeIf { it.display.displayId == displayId }
 
     private fun release() {
-        display?.release()
+        val current = display ?: return
+        val displayId = current.display.displayId
+        val removed = removeDisplayTasks(displayId)
+        if (removed > 0) {
+            Log.i(TAG, "Removed $removed task(s) from virtual display $displayId before release")
+            runCatching { Thread.sleep(80L) }
+        }
+        current.release()
         display = null
+    }
+
+    /**
+     * Explicitly removes every task hosted on our virtual display (such as embedded Google Maps
+     * and launcher windows) before tearing down the display so Samsung One UI's Now Bar / Recents
+     * does not keep an orphaned task alive after the CarPlay session ends.
+     */
+    private fun removeDisplayTasks(displayId: Int): Int {
+        val currentTasks = runCatching { tasks(displayId, visibleOnly = false) }.getOrDefault(emptyList())
+        if (currentTasks.isEmpty()) return 0
+        val service = runCatching { taskService() }.getOrNull() ?: return 0
+        val removeTask = runCatching {
+            Class.forName("android.app.IActivityTaskManager").getMethod("removeTask", Int::class.java)
+        }.getOrNull() ?: return 0
+        var removed = 0
+        for (task in currentTasks) {
+            val ok = runCatching { removeTask.invoke(service, task.taskId) as? Boolean ?: false }.getOrDefault(false)
+            if (ok) removed++
+            Log.i(TAG, "removeTask(${task.taskId}, ${task.component?.packageName}) -> $ok")
+        }
+        return removed
     }
 
     @Synchronized
@@ -286,16 +314,16 @@ class CarDisplayService(private val base: Context) : ICarDisplayService.Stub() {
         true
     }
 
-    /** Visible tasks on a display, topmost first. */
+    /** Tasks on a display, topmost first. */
     @Suppress("UNCHECKED_CAST")
-    private fun tasks(displayId: Int): List<ActivityManager.RunningTaskInfo> {
+    private fun tasks(displayId: Int, visibleOnly: Boolean = true): List<ActivityManager.RunningTaskInfo> {
         val flag = Boolean::class.java
         return try {
             taskManager.javaClass.getMethod("getTasks", Int::class.java, flag, flag, Int::class.java)
-                .invoke(taskManager, MAX_TASKS, true, false, displayId) as List<ActivityManager.RunningTaskInfo>
+                .invoke(taskManager, MAX_TASKS, visibleOnly, false, displayId) as List<ActivityManager.RunningTaskInfo>
         } catch (e: NoSuchMethodException) { // Android 12 and 13 cannot ask for one display
             val all = taskManager.javaClass.getMethod("getTasks", Int::class.java, flag, flag)
-                .invoke(taskManager, MAX_TASKS * 4, true, false) as List<ActivityManager.RunningTaskInfo>
+                .invoke(taskManager, MAX_TASKS * 4, visibleOnly, false) as List<ActivityManager.RunningTaskInfo>
             all.filter { it.javaClass.getField("displayId").getInt(it) == displayId }
         }
     }
