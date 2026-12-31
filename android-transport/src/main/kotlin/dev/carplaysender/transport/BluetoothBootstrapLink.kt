@@ -11,6 +11,11 @@ import dev.carplaysender.protocol.net.BlockingStreamTransport
 import dev.carplaysender.protocol.net.blockingIo
 import dev.carplaysender.protocol.session.ProtocolLog
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -18,29 +23,94 @@ import java.io.IOException
 import java.util.UUID
 
 /**
- * Opens the iAP2 RFCOMM link with one paired head unit, or advertises the CarPlay & Wireless iAP
- * SDP services to any head unit during initial pairing.
+ * Keeps the Wireless iAP + CarPlay + Wireless iAP v2 Bluetooth SDP server sockets open across
+ * rapid head-unit probes and reconnects (just like an iPhone, whose SDP records stay published
+ * continuously rather than vanishing when the car connects).
  *
  * BMW / Mini NBT Evo head units look for BOTH the CarPlay capability UUID
  * (`2d8d2466-e14d-451c-88bc-7301abea291a`) and the Wireless iAP UUID
- * (`00000000-deca-fade-deca-deafdecacafe`) in the phone's SDP/EIR records before initiating a
- * wireless CarPlay connection. Registering all advertised iPhone iAP2/CarPlay UUIDs together
- * ensures the car sees the phone as CarPlay-capable.
+ * (`00000000-deca-fade-deca-deafdecacafe`) in the phone's SDP/EIR records, and often perform a
+ * quick ~250 ms probe connect before immediately opening the real iAP2 RFCOMM session.
  *
  * Requires BLUETOOTH_CONNECT.
  */
 @SuppressLint("MissingPermission")
-class BluetoothBootstrapLink(private val adapter: BluetoothAdapter, private val log: ProtocolLog) {
+class BluetoothServiceHost(
+    private val adapter: BluetoothAdapter,
+    private val log: ProtocolLog,
+    pairingMode: Boolean
+) : AutoCloseable {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val servers = mutableListOf<Pair<String, BluetoothServerSocket>>()
+    private val incoming = Channel<Pair<String, BluetoothSocket>>(Channel.BUFFERED)
+    @Volatile private var closed = false
 
-    suspend fun connect(device: BluetoothDevice, listenOnly: Boolean = false): ByteStreamTransport = coroutineScope {
+    init {
+        try {
+            servers += SERVICE_IAP2 to adapter.listenUsingRfcommWithServiceRecord(
+                SERVICE_IAP2,
+                UUID.fromString(Iap2Constants.UUID_IAP2_DEVICE)
+            )
+            EXTRA_SERVICES.forEach { (name, uuid) ->
+                runCatching {
+                    adapter.listenUsingRfcommWithServiceRecord(name, UUID.fromString(uuid))
+                }.onSuccess { servers += name to it }
+                    .onFailure { log.info("BT", "Could not register $name SDP record: ${it.message}") }
+            }
+            val names = servers.joinToString(" + ") { it.first }
+            val mode = if (pairingMode) "Advertising $names; waiting for a head unit to pair & connect"
+            else "Advertising $names; waiting for the head unit to connect"
+            log.info("BT", mode)
+
+            servers.forEach { (name, server) ->
+                scope.launch { acceptForever(name, server) }
+            }
+        } catch (t: Throwable) {
+            close()
+            throw t
+        }
+    }
+
+    private suspend fun acceptForever(serviceName: String, server: BluetoothServerSocket) {
+        while (!closed) {
+            val socket = try {
+                blockingIo(server) { server.accept() }
+            } catch (_: IOException) {
+                break
+            }
+            if (closed) {
+                runCatching { socket.close() }
+                break
+            }
+            val remote = socket.remoteDevice
+            log.rx("BT", "Incoming connection on $serviceName from ${remote.name ?: remote.address}")
+            if (incoming.trySend(serviceName to socket).isFailure) {
+                runCatching { socket.close() }
+            }
+        }
+    }
+
+    /** Waits for [device] to connect (or dials it when [listenOnly] is false), keeping SDP open. */
+    suspend fun awaitDevice(device: BluetoothDevice, listenOnly: Boolean = false): ByteStreamTransport = coroutineScope {
         val advertised = device.uuids.orEmpty().joinToString(", ") { it.uuid.toString() }
         if (advertised.isNotEmpty()) {
             log.info("BT", "Head unit services: $advertised")
         }
         val connected = CompletableDeferred<BluetoothSocket>()
         val attempts = launch {
-            launch { listenAll(expectedAddress = device.address, connected = connected) }
-            if (!listenOnly && publishesAccessoryService(device)) {
+            launch {
+                while (!connected.isCompleted) {
+                    val (serviceName, socket) = incoming.receive()
+                    val remote = socket.remoteDevice
+                    if (remote.address == device.address) {
+                        if (!connected.complete(socket)) runCatching { socket.close() }
+                        return@launch
+                    }
+                    log.info("BT", "Ignored $serviceName connection from ${remote.name ?: remote.address}")
+                    runCatching { socket.close() }
+                }
+            }
+            if (!listenOnly && BluetoothBootstrapLink.publishesAccessoryService(device)) {
                 launch {
                     delay(DIAL_DELAY_MS)
                     dial(device, connected)
@@ -53,72 +123,12 @@ class BluetoothBootstrapLink(private val adapter: BluetoothAdapter, private val 
         BlockingStreamTransport(socket.inputStream, socket.outputStream, socket::close)
     }
 
-    /**
-     * Publishes the Wireless iAP + CarPlay SDP records and accepts the first connecting head unit.
-     * Used while the phone is discoverable so a new car sees the CarPlay services during pairing.
-     */
-    suspend fun acceptAny(): Pair<BluetoothDevice, ByteStreamTransport> = coroutineScope {
-        val connected = CompletableDeferred<BluetoothSocket>()
-        val listener = launch { listenAll(expectedAddress = null, connected = connected) }
-        val socket = connected.await()
-        listener.cancel()
+    /** Accepts the next connecting head unit while keeping all SDP records continuously published. */
+    suspend fun awaitAny(): Pair<BluetoothDevice, ByteStreamTransport> {
+        val (_, socket) = incoming.receive()
         val remote = socket.remoteDevice
         log.info("BT", "Accepted connection from ${remote.name ?: remote.address}")
-        remote to BlockingStreamTransport(socket.inputStream, socket.outputStream, socket::close)
-    }
-
-    private suspend fun listenAll(expectedAddress: String?, connected: CompletableDeferred<BluetoothSocket>) = coroutineScope {
-        val servers = mutableListOf<Pair<String, BluetoothServerSocket>>()
-        try {
-            // Primary Wireless iAP service must succeed.
-            servers += SERVICE_IAP2 to adapter.listenUsingRfcommWithServiceRecord(
-                SERVICE_IAP2,
-                UUID.fromString(Iap2Constants.UUID_IAP2_DEVICE)
-            )
-            // Additional CarPlay capability & iAP2 v2 SDP records checked by BMW/Mini NBT Evo.
-            EXTRA_SERVICES.forEach { (name, uuid) ->
-                runCatching {
-                    adapter.listenUsingRfcommWithServiceRecord(name, UUID.fromString(uuid))
-                }.onSuccess { servers += name to it }
-                    .onFailure { log.info("BT", "Could not register $name SDP record: ${it.message}") }
-            }
-            val names = servers.joinToString(" + ") { it.first }
-            val mode = if (expectedAddress == null) "Advertising $names; waiting for a head unit to pair & connect"
-            else "Advertising $names; waiting for the head unit to connect"
-            log.info("BT", mode)
-
-            servers.forEach { (name, server) ->
-                launch {
-                    acceptLoop(name, server, expectedAddress, connected)
-                }
-            }
-            connected.await()
-        } finally {
-            servers.forEach { (_, s) -> runCatching { s.close() } }
-        }
-    }
-
-    private suspend fun acceptLoop(
-        serviceName: String,
-        server: BluetoothServerSocket,
-        expectedAddress: String?,
-        connected: CompletableDeferred<BluetoothSocket>
-    ) {
-        try {
-            while (!connected.isCompleted) {
-                val socket = blockingIo(server) { server.accept() }
-                val remote = socket.remoteDevice
-                if (expectedAddress == null || remote.address == expectedAddress) {
-                    log.rx("BT", "Incoming connection on $serviceName from ${remote.name ?: remote.address}")
-                    if (!connected.complete(socket)) socket.close()
-                    return
-                }
-                log.info("BT", "Ignored $serviceName connection from ${remote.name ?: remote.address}")
-                socket.close()
-            }
-        } catch (_: IOException) {
-            // Closed when another listener or dial wins, or when cancelled.
-        }
+        return remote to BlockingStreamTransport(socket.inputStream, socket.outputStream, socket::close)
     }
 
     private suspend fun dial(device: BluetoothDevice, connected: CompletableDeferred<BluetoothSocket>) {
@@ -143,13 +153,25 @@ class BluetoothBootstrapLink(private val adapter: BluetoothAdapter, private val 
         return try {
             log.tx("BT", "Dialling the head unit's accessory service ($kind)")
             blockingIo(socket) { socket.connect() }
-            if (!connected.complete(socket)) socket.close()
+            if (!connected.complete(socket)) runCatching { socket.close() }
             true
         } catch (e: IOException) {
-            socket.close()
+            runCatching { socket.close() }
             log.info("BT", "Dialling ($kind) failed (${e.message}); still waiting for the head unit")
             false
         }
+    }
+
+    override fun close() {
+        closed = true
+        scope.cancel()
+        servers.forEach { (_, s) -> runCatching { s.close() } }
+        servers.clear()
+        while (true) {
+            val pending = incoming.tryReceive().getOrNull() ?: break
+            runCatching { pending.second.close() }
+        }
+        incoming.close()
     }
 
     companion object {
@@ -159,7 +181,23 @@ class BluetoothBootstrapLink(private val adapter: BluetoothAdapter, private val 
             "Wireless iAP v2" to Iap2Constants.UUID_IAP2_V2_DEVICE,
         )
         private const val DIAL_DELAY_MS = 2_500L
+    }
+}
 
+/**
+ * Convenience wrapper for one-shot Bluetooth RFCOMM links plus device capability inspection.
+ * Requires BLUETOOTH_CONNECT.
+ */
+@SuppressLint("MissingPermission")
+class BluetoothBootstrapLink(private val adapter: BluetoothAdapter, private val log: ProtocolLog) {
+
+    suspend fun connect(device: BluetoothDevice, listenOnly: Boolean = false): ByteStreamTransport =
+        BluetoothServiceHost(adapter, log, pairingMode = false).use { it.awaitDevice(device, listenOnly) }
+
+    suspend fun acceptAny(): Pair<BluetoothDevice, ByteStreamTransport> =
+        BluetoothServiceHost(adapter, log, pairingMode = true).use { it.awaitAny() }
+
+    companion object {
         /** True for paired devices that advertise the CarPlay accessory service, i.e. head units. */
         fun publishesAccessoryService(device: BluetoothDevice): Boolean =
             device.uuids.orEmpty().any { it.uuid.toString().equals(Iap2Constants.UUID_IAP2_ACCESSORY, ignoreCase = true) }

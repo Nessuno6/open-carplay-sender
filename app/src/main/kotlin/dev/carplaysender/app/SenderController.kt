@@ -31,7 +31,7 @@ import dev.carplaysender.shizuku.ICarDisplayService
 import dev.carplaysender.shizuku.ShizukuAccess
 import dev.carplaysender.shizuku.ShizukuDisplaySource
 import dev.carplaysender.shizuku.ShizukuState
-import dev.carplaysender.transport.BluetoothBootstrapLink
+import dev.carplaysender.transport.BluetoothServiceHost
 import dev.carplaysender.transport.CarNetwork
 import dev.carplaysender.transport.LastConnectedVehicle
 import dev.carplaysender.transport.ScreenEncoder
@@ -118,12 +118,14 @@ class SenderController(
         _lastVehicle.value = vehicle
     }
 
-    /** Connects to [target] until cancelled. Bluetooth targets are waited for again after each session. */
+    /** Connects to [target] until cancelled. Bluetooth targets keep SDP services continuously published. */
     suspend fun run(target: Target) = withContext(Dispatchers.Default) { // encryption and pairing are too heavy for the main thread
         this@SenderController.target.value = target
         _stage.value = SessionStage.Idle
+        var btHost: BluetoothServiceHost? = null
         try {
             while (true) {
+                var btConnectedAtMs = 0L
                 try {
                     when (target) {
                         is Target.Lan -> session(
@@ -132,8 +134,14 @@ class SenderController(
                             port = target.port,
                             vehicle = LastConnectedVehicle(LastConnectedVehicle.Kind.LAN, target.name, target.host, target.port)
                         )
-                        is Target.Bluetooth -> bluetoothSession(target)
-                        Target.PairNewCar -> pairNewCarSession()
+                        is Target.Bluetooth -> {
+                            val host = btHost ?: openBluetoothHost(pairingMode = false).also { btHost = it }
+                            bluetoothSession(target, host) { btConnectedAtMs = System.currentTimeMillis() }
+                        }
+                        Target.PairNewCar -> {
+                            val host = btHost ?: openBluetoothHost(pairingMode = true).also { btHost = it }
+                            pairNewCarSession(host) { btConnectedAtMs = System.currentTimeMillis() }
+                        }
                     }
                     _stage.value = SessionStage.Idle
                 } catch (e: Exception) {
@@ -143,36 +151,54 @@ class SenderController(
                         e !is ReceiverIdentityChangedException && e !is SecurityException
                     _stage.value = SessionStage.Error(e.message ?: e.javaClass.simpleName, recoverable = retry)
                     if (!retry) return@withContext
+                    // If the head unit just closed a quick ~250 ms Bluetooth probe, immediately wait
+                    // for its follow-up RFCOMM connection without sleeping 2 seconds.
+                    if (btConnectedAtMs > 0L && System.currentTimeMillis() - btConnectedAtMs < QUICK_PROBE_MS) {
+                        delay(QUICK_RETRY_MS)
+                        continue
+                    }
                 }
                 if (target is Target.Lan) return@withContext
                 delay(RETRY_MS)
             }
         } finally {
+            runCatching { btHost?.close() }
             this@SenderController.target.value = null
             if ((_stage.value as? SessionStage.Error)?.recoverable != false) _stage.value = SessionStage.Idle
         }
     }
 
+    @SuppressLint("MissingPermission")
+    private fun openBluetoothHost(pairingMode: Boolean): BluetoothServiceHost {
+        val adapter = context.getSystemService(BluetoothManager::class.java).adapter
+            ?: throw IOException("This phone has no Bluetooth")
+        if (!adapter.isEnabled) throw IOException("Bluetooth is off")
+        return BluetoothServiceHost(adapter, protocolLog, pairingMode = pairingMode)
+    }
+
     @SuppressLint("MissingPermission") // the UI asks before offering paired devices
-    private suspend fun bluetoothSession(target: Target.Bluetooth) {
+    private suspend fun bluetoothSession(
+        target: Target.Bluetooth,
+        host: BluetoothServiceHost,
+        onConnected: () -> Unit
+    ) {
         val adapter = context.getSystemService(BluetoothManager::class.java).adapter
             ?: throw IOException("This phone has no Bluetooth")
         if (!adapter.isEnabled) throw IOException("Bluetooth is off")
         _stage.value = SessionStage.BluetoothIap2("Waiting for ${target.name}")
-        val link = BluetoothBootstrapLink(adapter, protocolLog).connect(
+        val link = host.awaitDevice(
             adapter.getRemoteDevice(target.address),
             listenOnly = _listenOnlyBluetooth.value
         )
+        onConnected()
         bootstrapAndSession(target.name, target.address, link)
     }
 
     @SuppressLint("MissingPermission") // the UI checks BLUETOOTH_CONNECT before starting pairing mode
-    private suspend fun pairNewCarSession() {
-        val adapter = context.getSystemService(BluetoothManager::class.java).adapter
-            ?: throw IOException("This phone has no Bluetooth")
-        if (!adapter.isEnabled) throw IOException("Bluetooth is off")
+    private suspend fun pairNewCarSession(host: BluetoothServiceHost, onConnected: () -> Unit) {
         _stage.value = SessionStage.BluetoothIap2("Waiting for a new car to pair")
-        val (device, link) = BluetoothBootstrapLink(adapter, protocolLog).acceptAny()
+        val (device, link) = host.awaitAny()
+        onConnected()
         bootstrapAndSession(device.name ?: device.address, device.address, link)
     }
 
@@ -485,6 +511,8 @@ class SenderController(
         const val TAG = "CarPlaySender"
         const val MAX_LOG = 400
         const val RETRY_MS = 2_000L
+        const val QUICK_PROBE_MS = 1_500L
+        const val QUICK_RETRY_MS = 50L
         const val CONNECTING_MS = 3_000L
         const val EARLY_START_SESSION_MS = 1_500L
         const val MDNS_INITIAL_MS = 3_500L
