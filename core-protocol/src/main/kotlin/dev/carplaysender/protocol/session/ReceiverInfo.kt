@@ -1,0 +1,141 @@
+package dev.carplaysender.protocol.session
+
+import dev.carplaysender.protocol.api.DisplayConfig
+import dev.carplaysender.protocol.bplist.PlistValue
+import dev.carplaysender.protocol.hid.HidInputEvent
+import dev.carplaysender.protocol.hid.HidParsedDescriptor
+import dev.carplaysender.protocol.hid.HidReportParser
+
+/** The parts of the head unit's GET /info response this sender uses. */
+class ReceiverInfo(
+    val name: String,
+    val deviceId: String,
+    val model: String,
+    val sourceVersion: String,
+    val features: Long,
+    val mainDisplay: DisplayConfig,
+    private val hidDevices: Map<String, HidParsedDescriptor>,
+    /** Input devices whose descriptor could not be parsed, for the log. */
+    val rejectedHidDevices: List<String>,
+    val audioFormats: List<AudioFormatEntry> = emptyList(),
+    val audioLatencies: List<AudioLatencyEntry> = emptyList()
+) {
+    val hidDeviceCount: Int get() = hidDevices.size
+    val supportsAudio: Boolean get() = audioFormats.isNotEmpty()
+
+    /** Decodes a report from the device [uuid]; unknown devices yield nothing. */
+    fun decodeHid(uuid: String, report: ByteArray): List<HidInputEvent> =
+        hidDevices[uuid.lowercase()]?.let { HidReportParser.decodeReport(it, report) }.orEmpty()
+
+    /** Picks the best stream & format for music/media playback, or null if unsupported. */
+    fun selectMediaStream(): AudioStreamChoice? =
+        pickOutput(CarPlayAudio.STREAM_MEDIA, listOf(CarPlayAudio.TYPE_MEDIA, CarPlayAudio.TYPE_DEFAULT, CarPlayAudio.TYPE_COMPATIBILITY), AudioFormatSpec.MEDIA_PREFERENCE)
+            ?: pickOutput(CarPlayAudio.STREAM_MAIN, listOf(CarPlayAudio.TYPE_MEDIA, CarPlayAudio.TYPE_DEFAULT, CarPlayAudio.TYPE_COMPATIBILITY), AudioFormatSpec.MEDIA_PREFERENCE)
+
+    /** Picks the best stream & format for navigation prompts and alerts, or null if unsupported. */
+    fun selectPromptStream(): AudioStreamChoice? =
+        pickOutput(CarPlayAudio.STREAM_ALT, listOf(CarPlayAudio.TYPE_DEFAULT, CarPlayAudio.TYPE_ALERT, CarPlayAudio.TYPE_COMPATIBILITY), AudioFormatSpec.VOICE_PREFERENCE)
+            ?: pickOutput(CarPlayAudio.STREAM_MAIN, listOf(CarPlayAudio.TYPE_ALERT, CarPlayAudio.TYPE_DEFAULT, CarPlayAudio.TYPE_COMPATIBILITY), AudioFormatSpec.VOICE_PREFERENCE)
+
+    /**
+     * Picks the best type-100 format for [audioType] (e.g. "speechRecognition" or "telephony").
+     * When the head unit offers microphone input on that entry, chooses a single format bit present
+     * in both output and input masks so both directions share the same codec and sample rate.
+     */
+    fun selectVoiceStream(audioType: String): AudioStreamChoice? {
+        val types = listOf(audioType, CarPlayAudio.TYPE_DEFAULT, CarPlayAudio.TYPE_COMPATIBILITY)
+        for (candidate in types) {
+            val entry = audioFormats.firstOrNull {
+                it.type == CarPlayAudio.STREAM_MAIN && it.audioType.equals(candidate, ignoreCase = true)
+            } ?: continue
+            if (entry.inputFormats != 0L) {
+                val common = entry.outputFormats and entry.inputFormats
+                val fmt = AudioFormatSpec.VOICE_PREFERENCE.firstOrNull { (common and it.bit) != 0L }
+                if (fmt != null) return AudioStreamChoice(CarPlayAudio.STREAM_MAIN, audioType, fmt, supportsMic = true)
+            }
+            val outOnly = AudioFormatSpec.VOICE_PREFERENCE.firstOrNull { (entry.outputFormats and it.bit) != 0L }
+            if (outOnly != null) return AudioStreamChoice(CarPlayAudio.STREAM_MAIN, audioType, outOnly, supportsMic = false)
+        }
+        return null
+    }
+
+    private fun pickOutput(streamType: Long, audioTypes: List<String>, preference: List<AudioFormatSpec>): AudioStreamChoice? {
+        for (candidate in audioTypes) {
+            val entry = audioFormats.firstOrNull {
+                it.type == streamType && it.audioType.equals(candidate, ignoreCase = true)
+            } ?: continue
+            val fmt = preference.firstOrNull { (entry.outputFormats and it.bit) != 0L } ?: continue
+            return AudioStreamChoice(streamType, entry.audioType, fmt, supportsMic = false)
+        }
+        return null
+    }
+
+    companion object {
+        const val STREAM_MAIN_SCREEN = 110L
+
+        fun parse(plist: PlistValue?): ReceiverInfo {
+            val info = requireNotNull(plist as? PlistValue.PDict) { "/info is not a dictionary" }
+            val displays = info.array("displays").orEmpty().filterIsInstance<PlistValue.PDict>()
+            val main = requireNotNull(
+                displays.firstOrNull { it.int("type") == STREAM_MAIN_SCREEN } ?: displays.firstOrNull()
+            ) { "Head unit reports no display" }
+
+            val hid = LinkedHashMap<String, HidParsedDescriptor>()
+            val rejected = mutableListOf<String>()
+            for (device in info.array("hidDevices").orEmpty().filterIsInstance<PlistValue.PDict>()) {
+                val uuid = device.string("uuid") ?: continue
+                val descriptor = device.data("hidDescriptor") ?: continue
+                try {
+                    hid[uuid.lowercase()] = HidReportParser.parseDescriptor(descriptor)
+                } catch (e: IllegalArgumentException) {
+                    rejected += "${device.string("name") ?: uuid}: ${e.message}"
+                }
+            }
+            val audioFormats = info.array("audioFormats").orEmpty().filterIsInstance<PlistValue.PDict>().mapNotNull { entry ->
+                val type = entry.int("type") ?: return@mapNotNull null
+                val audioType = entry.string("audioType") ?: CarPlayAudio.TYPE_DEFAULT
+                val output = entry.int("audioOutputFormats") ?: 0L
+                val input = entry.int("audioInputFormats") ?: 0L
+                AudioFormatEntry(type, audioType, output, input)
+            }
+            val audioLatencies = info.array("audioLatencies").orEmpty().filterIsInstance<PlistValue.PDict>().mapNotNull { entry ->
+                val type = entry.int("type") ?: return@mapNotNull null
+                AudioLatencyEntry(
+                    type = type,
+                    audioType = entry.string("audioType"),
+                    inputLatencyMicros = entry.int("inputLatencyMicros") ?: 0L,
+                    outputLatencyMicros = entry.int("outputLatencyMicros") ?: 0L
+                )
+            }
+            return ReceiverInfo(
+                name = info.string("name") ?: "CarPlay receiver",
+                deviceId = info.string("deviceID").orEmpty(),
+                model = info.string("model").orEmpty(),
+                sourceVersion = info.string("sourceVersion").orEmpty(),
+                features = info.int("features") ?: 0L,
+                mainDisplay = displayConfig(main),
+                hidDevices = hid,
+                rejectedHidDevices = rejected,
+                audioFormats = audioFormats,
+                audioLatencies = audioLatencies
+            )
+        }
+
+        private fun displayConfig(display: PlistValue.PDict): DisplayConfig {
+            fun dimension(key: String): Int {
+                val value = display.int(key)
+                require(value != null && value in 64..8192) { "Unusable display $key: $value" }
+                return value.toInt()
+            }
+            fun millimetres(key: String) = display.int(key)?.takeIf { it in 1..5000 }?.toInt() ?: 0
+            return DisplayConfig(
+                uuid = display.string("uuid").orEmpty(),
+                widthPixels = dimension("widthPixels"),
+                heightPixels = dimension("heightPixels"),
+                widthPhysicalMm = millimetres("widthPhysical"),
+                heightPhysicalMm = millimetres("heightPhysical"),
+                maxFps = (display.int("maxFPS") ?: 60L).coerceIn(1, 120).toInt()
+            )
+        }
+    }
+}

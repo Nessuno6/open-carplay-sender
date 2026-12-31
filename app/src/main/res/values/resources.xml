@@ -1,0 +1,8 @@
+<resources>
+    <string name="app_name">CarPlay Sender</string>
+    <color name="launcher_background">#FF3E91FF</color>
+    <color name="window_background">#FFF3F3F5</color>
+    <style name="Theme.Sender" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/window_background</item>
+    </style>
+</resources>

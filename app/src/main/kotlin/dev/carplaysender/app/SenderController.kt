@@ -1,0 +1,337 @@
+package dev.carplaysender.app
+
+import android.annotation.SuppressLint
+import android.bluetooth.BluetoothManager
+import android.content.Context
+import android.content.res.Configuration
+import android.os.Build
+import android.provider.Settings
+import dev.carplaysender.dashboard.DashboardDisplay
+import dev.carplaysender.launcher.CarPreferences
+import dev.carplaysender.protocol.api.ByteStreamTransport
+import dev.carplaysender.protocol.api.DisplayConfig
+import dev.carplaysender.protocol.api.DisplaySource
+import dev.carplaysender.protocol.api.ProtocolLogEntry
+import dev.carplaysender.protocol.api.SessionStage
+import dev.carplaysender.protocol.hid.HidInputEvent
+import dev.carplaysender.protocol.iap2.CarPlayEndpoint
+import dev.carplaysender.protocol.iap2.Iap2Bootstrap
+import dev.carplaysender.protocol.session.CarPlayAudio
+import dev.carplaysender.protocol.session.CarPlaySession
+import dev.carplaysender.protocol.session.ModeChangeRequest
+import dev.carplaysender.protocol.session.ProtocolLog
+import dev.carplaysender.protocol.session.ReceiverIdentityChangedException
+import dev.carplaysender.protocol.session.ReceiverInfo
+import dev.carplaysender.protocol.session.SenderDescription
+import dev.carplaysender.protocol.session.SessionControl
+import dev.carplaysender.protocol.session.SessionDelegate
+import dev.carplaysender.protocol.session.VideoStream
+import dev.carplaysender.shizuku.ICarDisplayService
+import dev.carplaysender.shizuku.ShizukuAccess
+import dev.carplaysender.shizuku.ShizukuDisplaySource
+import dev.carplaysender.shizuku.ShizukuState
+import dev.carplaysender.transport.BluetoothBootstrapLink
+import dev.carplaysender.transport.CarNetwork
+import dev.carplaysender.transport.ScreenEncoder
+import dev.carplaysender.transport.SenderStore
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.io.IOException
+import java.net.InetAddress
+
+/** The head unit the user chose to connect to. */
+sealed interface Target {
+    val name: String
+
+    data class Bluetooth(override val name: String, val address: String) : Target
+    data class Lan(override val name: String, val host: String, val port: Int) : Target
+    data object PairNewCar : Target {
+        override val name: String = "New car (pairing)"
+    }
+}
+
+/** Runs CarPlay sessions and publishes their progress. [SenderService] provides the lifetime. */
+class SenderController(private val context: Context, private val shizuku: ShizukuAccess) {
+    private val store = SenderStore(context)
+    private val _stage = MutableStateFlow<SessionStage>(SessionStage.Idle)
+    private val _log = MutableStateFlow<List<ProtocolLogEntry>>(emptyList())
+    private val _listenOnlyBluetooth = MutableStateFlow(store.listenOnlyBluetooth)
+    val stage: StateFlow<SessionStage> = _stage.asStateFlow()
+    val log: StateFlow<List<ProtocolLogEntry>> = _log.asStateFlow()
+    val listenOnlyBluetooth: StateFlow<Boolean> = _listenOnlyBluetooth.asStateFlow()
+    val target = MutableStateFlow<Target?>(null)
+
+    /** What the car shows right now, in words for the user; null before the picture starts. */
+    val showing = MutableStateFlow<String?>(null)
+
+    private val protocolLog = ProtocolLog { entry ->
+        android.util.Log.i(TAG, "${entry.layer} ${entry.direction} ${entry.summary}")
+        _log.update { (it + entry).takeLast(MAX_LOG) }
+    }
+
+    fun setListenOnlyBluetooth(enabled: Boolean) {
+        store.listenOnlyBluetooth = enabled
+        _listenOnlyBluetooth.value = enabled
+    }
+
+    fun forgetHeadUnits() {
+        store.forgetHeadUnits()
+        protocolLog.info("PAIR", "Forgot all paired head units")
+    }
+
+    /** Connects to [target] until cancelled. Bluetooth targets are waited for again after each session. */
+    suspend fun run(target: Target) = withContext(Dispatchers.Default) { // encryption and pairing are too heavy for the main thread
+        this@SenderController.target.value = target
+        _stage.value = SessionStage.Idle
+        try {
+            while (true) {
+                try {
+                    when (target) {
+                        is Target.Lan -> session(CarNetwork(context, protocolLog), resolve(target.host), target.port)
+                        is Target.Bluetooth -> bluetoothSession(target)
+                        Target.PairNewCar -> pairNewCarSession()
+                    }
+                    _stage.value = SessionStage.Idle
+                } catch (e: Exception) {
+                    if (e is CancellationException) currentCoroutineContext().ensureActive()
+                    protocolLog.info("SESSION", "Failed: ${e.message ?: e.javaClass.simpleName}")
+                    val retry = (target is Target.Bluetooth || target is Target.PairNewCar) &&
+                        e !is ReceiverIdentityChangedException && e !is SecurityException
+                    _stage.value = SessionStage.Error(e.message ?: e.javaClass.simpleName, recoverable = retry)
+                    if (!retry) return@withContext
+                }
+                if (target is Target.Lan) return@withContext
+                delay(RETRY_MS)
+            }
+        } finally {
+            this@SenderController.target.value = null
+            if ((_stage.value as? SessionStage.Error)?.recoverable != false) _stage.value = SessionStage.Idle
+        }
+    }
+
+    @SuppressLint("MissingPermission") // the UI asks before offering paired devices
+    private suspend fun bluetoothSession(target: Target.Bluetooth) {
+        val adapter = context.getSystemService(BluetoothManager::class.java).adapter
+            ?: throw IOException("This phone has no Bluetooth")
+        if (!adapter.isEnabled) throw IOException("Bluetooth is off")
+        _stage.value = SessionStage.BluetoothIap2("Waiting for ${target.name}")
+        val link = BluetoothBootstrapLink(adapter, protocolLog).connect(
+            adapter.getRemoteDevice(target.address),
+            listenOnly = _listenOnlyBluetooth.value
+        )
+        bootstrapAndSession(target.name, link)
+    }
+
+    @SuppressLint("MissingPermission") // the UI checks BLUETOOTH_CONNECT before starting pairing mode
+    private suspend fun pairNewCarSession() {
+        val adapter = context.getSystemService(BluetoothManager::class.java).adapter
+            ?: throw IOException("This phone has no Bluetooth")
+        if (!adapter.isEnabled) throw IOException("Bluetooth is off")
+        _stage.value = SessionStage.BluetoothIap2("Waiting for a new car to pair")
+        val (device, link) = BluetoothBootstrapLink(adapter, protocolLog).acceptAny()
+        bootstrapAndSession(device.name ?: device.address, link)
+    }
+
+    private suspend fun bootstrapAndSession(unitName: String, link: ByteStreamTransport) {
+        val network = CarNetwork(context, protocolLog)
+        try {
+            _stage.value = SessionStage.BluetoothIap2("Setting up with $unitName")
+            val bootstrap = Iap2Bootstrap(link, protocolLog)
+            val endpoint = bootstrap.negotiate()
+            coroutineScope {
+                val service = launch {
+                    // The head unit may drop Bluetooth once Wi-Fi works; the session does not depend on it.
+                    try {
+                        bootstrap.keepAlive()
+                    } catch (e: IOException) {
+                        protocolLog.info("IAP2", "Bluetooth link ended: ${e.message}")
+                    }
+                }
+                _stage.value = SessionStage.WifiHandoff(endpoint.wifi.ssid)
+                network.connectToCarAp(endpoint.wifi)
+                session(network, chooseHost(endpoint, network), endpoint.port, endpoint.publicKey)
+                service.cancel()
+            }
+        } finally {
+            withContext(NonCancellable) {
+                link.close()
+                network.release()
+            }
+        }
+    }
+
+    private fun chooseHost(endpoint: CarPlayEndpoint, network: CarNetwork): String {
+        val offered = endpoint.hosts.filter { ':' !in it } // IPv4: link-local IPv6 would need an interface scope
+        return network.gatewayHost?.takeIf { offered.isEmpty() || it in offered }
+            ?: offered.firstOrNull()
+            ?: throw IOException("Head unit sent no usable address")
+    }
+
+    private suspend fun resolve(host: String): String = withContext(Dispatchers.IO) {
+        InetAddress.getByName(host).hostAddress ?: throw IOException("No address for $host")
+    }
+
+    private suspend fun session(network: CarNetwork, host: String, port: Int, expectedKey: ByteArray? = null) {
+        val screen = Screen()
+        val sender = SenderDescription(deviceName(), store.deviceId, Build.VERSION.RELEASE)
+        try {
+            coroutineScope {
+                val watch = launch { screen.failure.await() }
+                val follow = launch { screen.followShizuku() }
+                CarPlaySession(network, store.identity, store, sender, screen, protocolLog) { _stage.value = it }.run(host, port, expectedKey)
+                watch.cancel()
+                follow.cancel()
+            }
+        } finally {
+            withContext(NonCancellable) { screen.close() }
+        }
+    }
+
+    private fun deviceName(): String =
+        Settings.Global.getString(context.contentResolver, Settings.Global.DEVICE_NAME) ?: Build.MODEL
+
+    /**
+     * Feeds one session's encoder. Shows real apps while Shizuku is available and our own
+     * dashboard while it is not, switching in either direction without interrupting the video.
+     */
+    private inner class Screen : SessionDelegate {
+        val failure = CompletableDeferred<Nothing>()
+        private val display = CompletableDeferred<DisplayConfig>()
+        private val mutex = Mutex()
+        private var closed = false
+        private var appsService: ICarDisplayService? = null
+        @Volatile private var audio: CarAudioController? = null
+        @Volatile private var encoder: ScreenEncoder? = null
+        @Volatile private var source: DisplaySource? = null
+        @Volatile private var night =
+            context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+
+        override suspend fun onVideoReady(display: DisplayConfig, video: VideoStream) {
+            val encoder = ScreenEncoder(display, video) { failure.completeExceptionally(IOException("Video encoder failed", it)) }
+            this.encoder = encoder
+            protocolLog.info("VIDEO", "Encoding ${encoder.size} for a ${display.widthPixels}x${display.heightPixels} display")
+            this.display.complete(display)
+        }
+
+        override suspend fun onSessionReady(info: ReceiverInfo, control: SessionControl): Unit = mutex.withLock {
+            if (closed) return@withLock
+            val assistantPkg = (source as? AppsCarScreen)?.assistantPackage ?: defaultAssistantPackage()
+            val controller = CarAudioController(context, control, assistantPkg) { protocolLog.info("AUDIO", it) }
+            audio = controller
+            appsService?.let { controller.setService(it) }
+            Unit
+        }
+
+        suspend fun followShizuku() {
+            // Not cancellable, because an open that is cut off here would never be closed.
+            withContext(NonCancellable + Dispatchers.Main) { shizuku.open() }
+            try {
+                val config = display.await()
+                shizuku.state.collectLatest { state ->
+                    // Starting or restarting the service takes a moment; do not flash the dashboard meanwhile.
+                    if (state == ShizukuState.Connecting) delay(CONNECTING_MS)
+                    withContext(NonCancellable) { mutex.withLock { show(config, (state as? ShizukuState.Ready)?.service) } }
+                }
+            } finally {
+                withContext(NonCancellable + Dispatchers.Main) { shizuku.close() }
+            }
+        }
+
+        private suspend fun show(config: DisplayConfig, service: ICarDisplayService?) {
+            val encoder = encoder ?: return
+            if (closed || source != null && service == appsService) return
+            source?.stop()
+            source = null
+            appsService = service
+            if (service != null) {
+                try {
+                    val height = encoder.size.height
+                    // The short side, or everything would be huge on a tall screen.
+                    val density = ShizukuDisplaySource.densityFor(minOf(encoder.size.width, height), CarPreferences.get(context).settings.value.baseDpi)
+                    val apps = AppsCarScreen(
+                        context = context,
+                        service = service,
+                        surface = encoder.surface,
+                        log = { protocolLog.info("APPS", it) },
+                        onAssistantStarted = { audio?.prepareAssistantAudio() }
+                    )
+                    apps.start(config.copy(widthPixels = encoder.size.width, heightPixels = height, densityDpi = density))
+                    source = apps
+                    audio?.setService(service)
+                    showing.value = "Launcher and apps"
+                    protocolLog.info("SCREEN", "Showing the launcher")
+                    encoder.requestKeyFrame()
+                    return
+                } catch (e: Exception) {
+                    protocolLog.info("SCREEN", "The launcher failed (${e.message}); using the dashboard")
+                }
+            }
+            audio?.setService(null)
+            val name = target.value?.name ?: "Head unit"
+            source = DashboardDisplay(context, encoder.surface, encoder.size.width, encoder.size.height, name, night).also { it.start(config) }
+            (source as? DashboardDisplay)?.setNight(night) // it may have changed meanwhile
+            showing.value = "Dashboard, because Shizuku isn't available"
+            protocolLog.info("SCREEN", "Showing the dashboard")
+            encoder.requestKeyFrame()
+        }
+
+        override fun onHidEvent(event: HidInputEvent) { source?.onHidEvent(event) }
+
+        override fun onKeyFrameRequested() { encoder?.requestKeyFrame() }
+
+        override fun onNightMode(night: Boolean) {
+            this.night = night
+            (source as? DashboardDisplay)?.setNight(night) // the launcher is always dark
+        }
+
+        override fun onSiriRequest(action: Int) {
+            if (action == CarPlayAudio.SIRI_BUTTON_DOWN) {
+                val apps = source as? AppsCarScreen
+                if (apps != null) apps.talkToAssistant() else audio?.startAssistantAudio()
+            }
+        }
+
+        override fun onChangeModes(request: ModeChangeRequest) {
+            audio?.onChangeModes(request)
+        }
+
+        private fun defaultAssistantPackage(): String? {
+            val chosen = runCatching {
+                Settings.Secure.getString(context.contentResolver, "assistant")
+                    ?.let(android.content.ComponentName::unflattenFromString)?.packageName
+            }.getOrNull()
+            return chosen ?: "com.google.android.googlequicksearchbox"
+        }
+
+        suspend fun close() = mutex.withLock {
+            closed = true
+            audio?.close()
+            audio = null
+            source?.stop()
+            encoder?.close()
+            showing.value = null
+        }
+    }
+
+    private companion object {
+        const val TAG = "CarPlaySender"
+        const val MAX_LOG = 400
+        const val RETRY_MS = 2_000L
+        const val CONNECTING_MS = 3_000L
+    }
+}

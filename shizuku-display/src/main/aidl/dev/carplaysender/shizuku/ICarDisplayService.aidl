@@ -1,0 +1,79 @@
+package dev.carplaysender.shizuku;
+
+import dev.carplaysender.shizuku.CarWindow;
+import android.graphics.Rect;
+import android.media.session.MediaSession;
+import android.os.ParcelFileDescriptor;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
+import android.view.Surface;
+
+/**
+ * Runs as the shell user (uid 2000), started by Shizuku for this app only. It has at most one
+ * display. Calls name the display they mean, so a caller whose display was replaced cannot
+ * disturb its successor.
+ */
+interface ICarDisplayService {
+    // Transaction code Shizuku uses to stop the service process.
+    void destroy() = 16777114;
+
+    /** Creates the car display, replacing any earlier one, and returns its display id. */
+    int createDisplay(String name, int width, int height, int densityDpi, in Surface surface) = 1;
+
+    /** Moves the display's picture to another surface. Null turns the display off and pauses its apps. */
+    void setSurface(int displayId, in Surface surface) = 2;
+
+    void releaseDisplay(int displayId) = 3;
+
+    /**
+     * Starts an activity on the car display: full screen, or in a freeform window at the given
+     * bounds, moving it there if it is already open. With dataUri the package is asked to view
+     * that address and className is ignored. Returns the activity manager's result code;
+     * negative means refused.
+     */
+    int launch(int displayId, String packageName, @nullable String className, @nullable String dataUri, in @nullable Rect bounds) = 4;
+
+    /** False if the display is gone or the event was rejected. */
+    boolean injectMotion(int displayId, in MotionEvent event) = 5;
+    boolean injectKey(int displayId, in KeyEvent event) = 6;
+
+    /** The windows on the car display, topmost first. The first one has input focus. */
+    List<CarWindow> windows(int displayId) = 7;
+
+    /** Brings a window to the front and gives it input focus. False if it is not on the display. */
+    boolean focus(int displayId, int taskId) = 8;
+
+    /** Gives a window new bounds. Unlike launch it does not disturb the app. False if it is gone. */
+    boolean resize(int displayId, int taskId, in Rect bounds) = 10;
+
+    /**
+     * Starts the phone's assistant listening. It picks a display itself, so if it opens on the
+     * phone it is moved to the car display. Returns once it is there; false if it never appeared.
+     */
+    boolean startAssistant(int displayId, String packageName, String className, in Rect bounds) = 11;
+
+    /** The media session that is playing, else the most recent one, else null. */
+    @nullable MediaSession.Token mediaSession() = 9;
+
+    /**
+     * Registers a LOOP_BACK audio capture policy for [channel] (0=media, 1=prompts, 2=voip) and
+     * returns the read end of a pipe carrying 16-bit LE PCM at [sampleRate] Hz with [channels].
+     */
+    @nullable ParcelFileDescriptor openAudioCapture(int channel, int sampleRate, int channels) = 12;
+
+    /** Stops and unregisters the capture policy for [channel], returning audio to the phone. */
+    void closeAudioCapture(int channel) = 13;
+
+    /**
+     * Registers a LOOP_BACK microphone injector policy (matching [uid] when >= 0, or the
+     * VOICE_COMMUNICATION capture preset when < 0) and returns the write end of a pipe accepting
+     * 16-bit LE PCM at [sampleRate] Hz with [channels].
+     */
+    @nullable ParcelFileDescriptor openMicInjection(int uid, int sampleRate, int channels) = 14;
+
+    /** Stops and unregisters microphone injection, returning the phone's real microphone. */
+    void closeMicInjection() = 15;
+
+    /** Atomically moves a freeform window to the top of the display Z-order and sets its bounds. */
+    boolean raiseAndResize(int displayId, int taskId, in Rect bounds) = 16;
+}

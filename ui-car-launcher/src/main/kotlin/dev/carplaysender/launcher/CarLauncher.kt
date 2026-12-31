@@ -1,0 +1,72 @@
+package dev.carplaysender.launcher
+
+import android.graphics.Rect
+import android.media.session.MediaController
+import androidx.compose.ui.graphics.ImageBitmap
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+
+data class CarApp(val label: String, val packageName: String, val className: String, val icon: ImageBitmap)
+
+/** Moves or adds [packageName] to the front of a most-recent-first list. */
+fun List<String>.withNewest(packageName: String): List<String> = (listOf(packageName) + this).distinct().take(6)
+
+enum class CarPage { HOME, APPS, SETTINGS, PICK_FOR_SPLIT }
+
+enum class Place(val query: String) { HOME("home"), WORK("work") }
+
+/** Packages of the two apps on screen; [first] is on the left, or on top on a tall screen. */
+data class SplitApps(val first: String, val second: String)
+
+data class CarUiState(
+    val page: CarPage = CarPage.HOME,
+    /** Packages of other apps visible on the car display, topmost first. */
+    val visibleApps: List<String> = emptyList(),
+    /** The most recently opened apps, newest first. */
+    val recentApps: List<String> = emptyList(),
+    val split: SplitApps? = null,
+    /** Share of the content area given to [SplitApps.first] while split screen is active. */
+    val splitFraction: Float = 0.5f,
+    /** Two apps go above each other instead of side by side. */
+    val stacked: Boolean = false,
+    /** True while the real map app is placed live beside the home cards on [CarPage.HOME]. */
+    val homeMapEmbedded: Boolean = false,
+    /** The phone's assistant; null if it has none that listens on request. */
+    val assistant: String? = null,
+    val media: MediaController? = null
+)
+
+/** What the launcher's windows can ask of whoever runs the car display. */
+interface CarLauncherHost {
+    val state: StateFlow<CarUiState>
+    fun open(packageName: String)
+    /** Puts [packageName] next to the app that is open now. */
+    fun openBeside(packageName: String)
+    fun endSplit()
+    /** Swaps the two split apps' sides while keeping each app's share of the screen. */
+    fun swapSplit()
+    /** Lets the handle's window cover both apps while dragged or showing its action pill. */
+    fun dragSplit(active: Boolean)
+    /** The share of the first app if the handle were at this point of the display. */
+    fun splitFractionAt(x: Float, y: Float): Float
+    fun resizeSplit(fraction: Float)
+    fun talkToAssistant()
+    fun show(page: CarPage)
+    fun navigateTo(place: Place)
+}
+
+/**
+ * Connects the launcher's activities to their host. Android creates the activities, so they cannot
+ * be handed one directly; both live in this process.
+ */
+object CarLauncher {
+    val host = MutableStateFlow<CarLauncherHost?>(null)
+
+    /** Areas of a display of the given size, as Samsung Auto divides it. */
+    fun layout(width: Int, height: Int, densityDpi: Int): CarLayout {
+        val sidebar = maxOf(width * 13 / 100, 92 * densityDpi / 160).coerceAtMost(width / 3)
+        return CarLayout(Rect(0, 0, sidebar, height), Rect(sidebar, 0, width, height))
+    }
+}
+
+data class CarLayout(val sidebar: Rect, val content: Rect)

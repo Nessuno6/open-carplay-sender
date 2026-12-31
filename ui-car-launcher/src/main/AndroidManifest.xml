@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Optional: the next event on the home page. Asked for in the phone app. -->
+    <uses-permission android:name="android.permission.READ_CALENDAR" />
+
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="geo" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VOICE_COMMAND" />
+        </intent>
+        <intent>
+            <action android:name="android.media.browse.MediaBrowserService" />
+        </intent>
+    </queries>
+
+    <application>
+        <activity
+            android:name=".SplitHandleActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|uiMode|keyboard|keyboardHidden|navigation|touchscreen"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:permission="android.permission.INTERNAL_SYSTEM_WINDOW"
+            android:resizeableActivity="true"
+            android:taskAffinity="dev.carplaysender.car.handle"
+            android:theme="@style/Theme.Car.Handle">
+            <layout android:minWidth="16dp" android:minHeight="16dp" />
+        </activity>
+        <!--
+            Shown on the car display only. The shell user starts them there, so they are exported;
+            the permission, which only the system and the shell hold, keeps other apps out.
+        -->
+        <activity
+            android:name=".SidebarActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|uiMode|keyboard|keyboardHidden|navigation|touchscreen"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:permission="android.permission.INTERNAL_SYSTEM_WINDOW"
+            android:resizeableActivity="true"
+            android:taskAffinity="dev.carplaysender.car.sidebar"
+            android:theme="@style/Theme.Car">
+            <!-- Android otherwise widens the window to 220dp, under the app beside it. -->
+            <layout android:minWidth="48dp" android:minHeight="48dp" />
+        </activity>
+        <activity
+            android:name=".HomeActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|uiMode|keyboard|keyboardHidden|navigation|touchscreen"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:permission="android.permission.INTERNAL_SYSTEM_WINDOW"
+            android:resizeableActivity="true"
+            android:taskAffinity="dev.carplaysender.car.home"
+            android:theme="@style/Theme.Car" />
+    </application>
+</manifest>

@@ -1,0 +1,12 @@
+<resources>
+    <color name="car_background">#FF0A101E</color>
+    <style name="Theme.Car" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/car_background</item>
+    </style>
+    <!-- See-through until it has drawn, and animating it would only delay the drag. -->
+    <style name="Theme.Car.Handle" parent="Theme.Car">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowAnimationStyle">@null</item>
+    </style>
+</resources>

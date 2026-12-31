@@ -1,0 +1,641 @@
+package dev.carplaysender.protocol.session
+
+import dev.carplaysender.protocol.api.AuthMethod
+import dev.carplaysender.protocol.api.ByteStreamTransport
+import dev.carplaysender.protocol.api.DisplayConfig
+import dev.carplaysender.protocol.api.NetworkBinder
+import dev.carplaysender.protocol.api.SessionStage
+import dev.carplaysender.protocol.bplist.PlistValue
+import dev.carplaysender.protocol.crypto.AccessoryIdentity
+import dev.carplaysender.protocol.crypto.ControllerIdentity
+import dev.carplaysender.protocol.crypto.HapEncryptedStream
+import dev.carplaysender.protocol.crypto.HapEncryptedTransport
+import dev.carplaysender.protocol.crypto.HapSessionKeys
+import dev.carplaysender.protocol.crypto.PairSetupSession
+import dev.carplaysender.protocol.crypto.PairVerifySession
+import dev.carplaysender.protocol.crypto.SessionKeys
+import dev.carplaysender.protocol.crypto.Tlv8
+import dev.carplaysender.protocol.hid.HidInputEvent
+import dev.carplaysender.protocol.iap2.Iap2Tunnel
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.io.IOException
+import java.security.SecureRandom
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+
+/** Remembers head units this sender has paired with. */
+interface PairingStore {
+    fun find(deviceId: String): AccessoryIdentity?
+    fun save(deviceId: String, accessory: AccessoryIdentity)
+}
+
+/** Control handle for opening/closing audio streams and sending CarPlay control commands. */
+interface SessionControl {
+    val info: ReceiverInfo
+
+    /**
+     * Requests a CarPlay audio stream via RTSP SETUP. Returns null if the head unit refused it.
+     * When [AudioStreamRequest.wantMicrophone] is true and [onMicFrame] is supplied, binds a local
+     * UDP port for the car's microphone uplink and decrypts incoming packets with the input key.
+     */
+    suspend fun openAudioStream(
+        request: AudioStreamRequest,
+        onMicFrame: ((OpenedAudioPacket) -> Unit)? = null
+    ): ActiveAudioStream?
+
+    /** Stops the stream's sockets and sends a per-stream TEARDOWN for its type. */
+    suspend fun closeAudioStream(stream: ActiveAudioStream)
+
+    /** Notifies the head unit of current screen/audio ownership and active speech/call state. */
+    suspend fun sendModesChanged(
+        audioEntity: Int = CarPlayAudio.ENTITY_CONTROLLER,
+        audioPermanentEntity: Int = CarPlayAudio.ENTITY_CONTROLLER,
+        screenEntity: Int = CarPlayAudio.ENTITY_CONTROLLER,
+        screenPermanentEntity: Int = CarPlayAudio.ENTITY_CONTROLLER,
+        speechMode: Int = CarPlayAudio.SPEECH_NONE,
+        inCall: Boolean = false
+    )
+
+    suspend fun duckAudio(durationMs: Int, volumeDb: Double = -12.0)
+    suspend fun unduckAudio(durationMs: Int)
+}
+
+/** Supplies the picture and consumes the input of a running session. */
+interface SessionDelegate {
+    /** Starts producing video for [display] into [video]; called once the stream is connected. */
+    suspend fun onVideoReady(display: DisplayConfig, video: VideoStream)
+    /** Called once the session is active and ready to open audio streams or send control commands. */
+    suspend fun onSessionReady(info: ReceiverInfo, control: SessionControl) {}
+    fun onHidEvent(event: HidInputEvent)
+    fun onKeyFrameRequested()
+    fun onNightMode(night: Boolean)
+    /** Car assistant button (requestSiri); action 2 = pressed, 3 = released. */
+    fun onSiriRequest(action: Int) {}
+    /** Car requested screen or audio ownership transfer (changeModes). */
+    fun onChangeModes(request: ModeChangeRequest) {}
+    /** Car requested opening a specific app URL (requestUI, e.g. maps:, nowplaying:). */
+    fun onRequestUi(url: String) {}
+}
+
+/** How this sender describes itself to head units. */
+data class SenderDescription(val name: String, val deviceId: String, val osVersion: String)
+
+/** The head unit's long-term key changed since pairing. Pairing again needs the user's decision. */
+class ReceiverIdentityChangedException(val receiverName: String, cause: Throwable) :
+    IOException("$receiverName no longer proves the identity it was paired with", cause)
+
+/**
+ * Runs one CarPlay session against a head unit's AirPlay port: pairing, encryption, session
+ * setup, then the screen stream and input until either side ends it.
+ */
+class CarPlaySession(
+    private val network: NetworkBinder,
+    private val identity: ControllerIdentity,
+    private val pairings: PairingStore,
+    private val sender: SenderDescription,
+    private val delegate: SessionDelegate,
+    private val log: ProtocolLog,
+    private val onStage: (SessionStage) -> Unit
+) {
+    private val random = SecureRandom()
+
+    /**
+     * Returns normally when the head unit ends the session; throws on failure.
+     *
+     * @param host numeric address; clock requests are only answered when they come from it.
+     * @param expectedKey the head unit's long-term key if it is known from a trusted channel, such as
+     *   the paired Bluetooth link. Without it, the first pairing is trust on first use, because all
+     *   CarPlay head units share one setup code.
+     */
+    suspend fun run(host: String, port: Int, expectedKey: ByteArray? = null) {
+        val control = network.openTcp(host, port)
+        try {
+            val rtsp = RtspClient(control, hostPort(host, port), log)
+            onStage(SessionStage.RtspSetup("GET /info"))
+            var info = ReceiverInfo.parse(rtsp.request("GET", "/info").bodyAsPlist())
+            log.info("INFO", "${info.name} (${info.model}, AirPlay ${info.sourceVersion})")
+
+            val keys = authenticate(rtsp, info, expectedKey)
+            rtsp.enableEncryption(HapEncryptedStream(keys.controllerToAccessoryKey, keys.accessoryToControllerKey))
+            log.info("CRYPTO", "Control channel encrypted")
+            // The first answer came from an unauthenticated peer; only this one may be trusted.
+            info = ReceiverInfo.parse(rtsp.request("GET", "/info").bodyAsPlist())
+            info.rejectedHidDevices.forEach { log.info("HID", "Unusable input device $it") }
+            stream(host, control, rtsp, info, keys.sharedSecret)
+        } finally {
+            control.close()
+        }
+    }
+
+    private suspend fun authenticate(rtsp: RtspClient, info: ReceiverInfo, expectedKey: ByteArray?): HapSessionKeys {
+        val storeKey = info.deviceId.ifEmpty { info.name }
+        // A key vouched for by a trusted channel replaces an older record, e.g. after a factory reset.
+        val stored = pairings.find(storeKey)?.takeIf { expectedKey == null || it.ed25519PublicKey.contentEquals(expectedKey) }
+        stored?.let { known ->
+            pairVerify(rtsp, known, info.name)?.let { return it }
+            log.info("PAIR", "Head unit forgot this phone; pairing again")
+        }
+        val accessory = pairSetup(rtsp)
+        // Even if it forgot us, it must still be the same unit; otherwise this is a different device.
+        val required = expectedKey ?: stored?.ed25519PublicKey
+        if (required != null && !required.contentEquals(accessory.ed25519PublicKey)) {
+            throw ReceiverIdentityChangedException(info.name, IOException("Different long-term key"))
+        }
+        val keys = pairVerify(rtsp, accessory, info.name) ?: throw IOException("Head unit rejected a fresh pairing")
+        pairings.save(storeKey, accessory)
+        return keys
+    }
+
+    private suspend fun pairSetup(rtsp: RtspClient): AccessoryIdentity {
+        val setup = PairSetupSession(identity)
+        suspend fun step(name: String, body: ByteArray): ByteArray {
+            onStage(SessionStage.Pairing(AuthMethod.HAP_PAIR_VERIFY, "Pair-Setup $name"))
+            return rtsp.request("POST", "/pair-setup", body = body, contentType = RtspClient.PAIRING).body
+        }
+        val m2 = step("M1", setup.buildM1())
+        val m4 = step("M3", setup.processM2AndBuildM3(m2))
+        val m6 = step("M5", setup.processM4AndBuildM5(m4))
+        return setup.finishM6(m6).also { log.info("PAIR", "Paired with accessory ${it.id}") }
+    }
+
+    /** Returns null if the head unit does not know this controller. */
+    private suspend fun pairVerify(rtsp: RtspClient, accessory: AccessoryIdentity, name: String): HapSessionKeys? {
+        val verify = PairVerifySession(identity.id, identity.ed25519, true, accessory.ed25519PublicKey)
+        suspend fun step(label: String, body: ByteArray): ByteArray? {
+            onStage(SessionStage.Pairing(AuthMethod.HAP_PAIR_VERIFY, "Pair-Verify $label"))
+            val answer = rtsp.request("POST", "/pair-verify", body = body, contentType = RtspClient.PAIRING).body
+            return answer.takeIf { Tlv8.decode(it)[Tlv8.TAG_ERROR] == null }
+        }
+        val m2 = step("M1", verify.buildM1()) ?: return null
+        val m3 = try {
+            verify.processM2AndBuildM3(m2)
+        } catch (e: IllegalArgumentException) {
+            throw ReceiverIdentityChangedException(name, e)
+        }
+        return step("M3", m3)?.let(verify::finishM4)
+    }
+
+    private suspend fun stream(host: String, control: ByteStreamTransport, rtsp: RtspClient, info: ReceiverInfo, secret: ByteArray) {
+        val clock = MediaClock()
+        val sessionPath = "/${random.nextInt(Int.MAX_VALUE)}"
+        val udp = network.openUdp()
+        val transports = mutableListOf<AutoCloseable>(udp, control)
+        suspend fun connect(port: Int) = network.openTcp(host, port).also(transports::add)
+        try {
+            coroutineScope {
+                val timing = TimingServer(udp, clock, host)
+                launch { timing.serve() }
+
+                onStage(SessionStage.RtspSetup("SETUP session"))
+                val setup = rtsp.request("SETUP", sessionPath, sessionParameters(timing.port)).bodyAsPlist() as? PlistValue.PDict
+                try {
+                    // Head units end a session by closing or resetting these connections, in any order.
+                    val ended = CompletableDeferred<String>()
+                    fun CoroutineScope.untilClosed(what: String, block: suspend () -> Unit) = launch {
+                        val reason = try {
+                            block()
+                            "closed"
+                        } catch (e: IOException) {
+                            e.message
+                        }
+                        ended.complete("$what connection: $reason")
+                    }
+
+                    val events = EventChannel(connect(port(setup, "eventPort")), SessionKeys.eventStream(secret), { type, body ->
+                        handleCommand(info, type, body)
+                    }, log)
+                    untilClosed("Event") { events.run() }
+
+                    onStage(SessionStage.RtspSetup("RECORD"))
+                    rtsp.request("RECORD", sessionPath)
+
+                    onStage(SessionStage.RtspSetup("SETUP screen"))
+                    val connectionId = random.nextLong() ushr 1
+                    val streams = rtsp.request("SETUP", sessionPath, screenStream(connectionId, info.mainDisplay.uuid)).bodyAsPlist() as? PlistValue.PDict
+                    val screen = streams?.array("streams").orEmpty().filterIsInstance<PlistValue.PDict>()
+                        .firstOrNull { it.int("type") == ReceiverInfo.STREAM_MAIN_SCREEN }
+                    val video = VideoStream(
+                        connect(port(screen, "dataPort")), SessionKeys.mediaOutput(secret, connectionId), clock, delegate::onKeyFrameRequested
+                    )
+                    untilClosed("Screen") { video.run() }
+                    delegate.onVideoReady(info.mainDisplay, video)
+                    val audioControl = AudioSessionControl(this, host, sessionPath, rtsp, info, secret, clock)
+                    try {
+                        try {
+                            audioControl.sendModesChanged(
+                                audioEntity = CarPlayAudio.ENTITY_ACCESSORY,
+                                audioPermanentEntity = CarPlayAudio.ENTITY_ACCESSORY,
+                                screenEntity = CarPlayAudio.ENTITY_CONTROLLER,
+                                screenPermanentEntity = CarPlayAudio.ENTITY_CONTROLLER
+                            )
+                        } catch (e: RtspStatusException) {
+                            log.info("MODES", "Initial modesChanged declined (${e.status})")
+                        }
+                        setupIap2Tunnel(this, host, sessionPath, rtsp, secret, ::connect)
+                        delegate.onSessionReady(info, audioControl)
+                        launch {
+                            try {
+                                monitor(rtsp, info, video)
+                            } catch (e: IOException) {
+                                ended.completeExceptionally(e) // an unresponsive head unit is a failure, not an ending
+                            }
+                        }
+
+                        log.info("SESSION", "Ended by the head unit (${ended.await()})")
+                    } finally {
+                        audioControl.closeAll()
+                    }
+                } finally {
+                    withContext(NonCancellable) {
+                        withTimeoutOrNull(TEARDOWN_MS) { runCatching { rtsp.request("TEARDOWN", sessionPath) } }
+                    }
+                    this@coroutineScope.coroutineContext.cancelChildren()
+                    // Also unblocks a feedback request that is still waiting for its answer.
+                    transports.forEach { runCatching { it.close() } }
+                }
+            }
+        } finally {
+            transports.forEach { runCatching { it.close() } }
+        }
+    }
+
+    /** Keeps the session alive, which also detects a dead connection, and publishes stream statistics. */
+    private suspend fun monitor(rtsp: RtspClient, info: ReceiverInfo, video: VideoStream): Nothing {
+        var frames = 0L
+        var bytes = 0L
+        while (true) {
+            onStage(
+                SessionStage.Streaming(
+                    receiverName = info.name,
+                    display = info.mainDisplay,
+                    videoFps = (video.sentFrames - frames) * 1000f / FEEDBACK_MS,
+                    videoBitrateKbps = ((video.sentBytes - bytes) * 8 / FEEDBACK_MS).toInt(),
+                    droppedFrames = video.droppedFrames
+                )
+            )
+            frames = video.sentFrames
+            bytes = video.sentBytes
+            delay(FEEDBACK_MS)
+            // Cancelling a request part-way would close the connection TEARDOWN still needs. The long
+            // timeout rides out Wi-Fi stalls: receivers themselves wait about 20 s before giving up.
+            withContext(NonCancellable) { rtsp.request("POST", "/feedback", quiet = true, timeoutMs = FEEDBACK_TIMEOUT_MS) }
+        }
+    }
+
+    private fun handleCommand(info: ReceiverInfo, type: String, body: PlistValue.PDict) {
+        when (type) {
+            "hidSendReport" -> {
+                val report = body.data("hidReport") ?: return
+                info.decodeHid(body.string("uuid").orEmpty(), report).forEach(delegate::onHidEvent)
+            }
+            "forceKeyFrame" -> {
+                log.rx("EVENT", "forceKeyFrame")
+                delegate.onKeyFrameRequested()
+            }
+            "setNightMode" -> {
+                val night = body.dict("params")?.bool("nightMode") ?: return
+                log.rx("EVENT", "setNightMode $night")
+                delegate.onNightMode(night)
+            }
+            "requestSiri" -> {
+                val action = body.dict("params")?.int("siriAction")?.toInt() ?: return
+                log.rx("EVENT", "requestSiri action=$action")
+                delegate.onSiriRequest(action)
+            }
+            "changeModes" -> {
+                val resources = body.dict("params")?.array("resources").orEmpty()
+                    .filterIsInstance<PlistValue.PDict>()
+                    .mapNotNull { entry ->
+                        val id = entry.int("resourceID")?.toInt() ?: return@mapNotNull null
+                        val transfer = entry.int("transferType")?.toInt() ?: return@mapNotNull null
+                        val priority = entry.int("transferPriority")?.toInt() ?: 0
+                        ResourceTransfer(id, transfer, priority)
+                    }
+                log.rx("EVENT", "changeModes $resources")
+                delegate.onChangeModes(ModeChangeRequest(resources))
+            }
+            "requestUI" -> {
+                val url = body.dict("params")?.string("url").orEmpty()
+                log.rx("EVENT", "requestUI $url")
+                delegate.onRequestUi(url)
+            }
+            else -> log.rx("EVENT", type.ifEmpty { "(untyped command)" })
+        }
+    }
+
+    private fun sessionParameters(timingPort: Int) = PlistValue.PDict(
+        linkedMapOf(
+            "deviceID" to PlistValue.PString(sender.deviceId),
+            "macAddress" to PlistValue.PString(sender.deviceId),
+            "name" to PlistValue.PString(sender.name),
+            "model" to PlistValue.PString("Android"),
+            "osName" to PlistValue.PString("Android"),
+            "osVersion" to PlistValue.PString(sender.osVersion),
+            "sourceVersion" to PlistValue.PString(PROTOCOL_VERSION),
+            "sessionUUID" to PlistValue.PString(UUID.randomUUID().toString().uppercase()),
+            "timingPort" to PlistValue.PInt(timingPort.toLong()),
+            "features" to PlistValue.PArray(listOf(PlistValue.PString("viewAreas")))
+        )
+    )
+
+    private fun screenStream(connectionId: Long, displayUuid: String) = PlistValue.PDict(
+        mapOf(
+            "streams" to PlistValue.PArray(
+                listOf(
+                    PlistValue.PDict(
+                        linkedMapOf(
+                            "type" to PlistValue.PInt(ReceiverInfo.STREAM_MAIN_SCREEN),
+                            "streamConnectionID" to PlistValue.PInt(connectionId),
+                            "uuid" to PlistValue.PString(displayUuid)
+                        )
+                    )
+                )
+            )
+        )
+    )
+
+    private fun iap2Stream(connectionId: Long) = PlistValue.PDict(
+        mapOf(
+            "streams" to PlistValue.PArray(
+                listOf(
+                    PlistValue.PDict(
+                        linkedMapOf(
+                            "type" to PlistValue.PInt(STREAM_IAP2),
+                            "clientTypeUUID" to PlistValue.PString(IAP2_CLIENT_TYPE_UUID),
+                            "streamConnectionID" to PlistValue.PInt(connectionId)
+                        )
+                    )
+                )
+            )
+        )
+    )
+
+    /**
+     * Attempts to establish the secondary iAP2-over-Wi-Fi control tunnel (stream type 130).
+     * BMW/Mini NBT Evo head units require this tunnel to keep the session alive; receivers that
+     * do not use it either omit type 130 or return an RTSP error, which is ignored safely.
+     */
+    private suspend fun setupIap2Tunnel(
+        scope: CoroutineScope,
+        host: String,
+        sessionPath: String,
+        rtsp: RtspClient,
+        secret: ByteArray,
+        connect: suspend (Int) -> ByteStreamTransport
+    ) {
+        val connectionId = random.nextLong() ushr 1
+        val reply = try {
+            rtsp.request("SETUP", sessionPath, iap2Stream(connectionId)).bodyAsPlist() as? PlistValue.PDict
+        } catch (e: RtspStatusException) {
+            log.info("IAP2-WIFI", "Head unit does not use iAP2 over Wi-Fi (${e.status})")
+            return
+        }
+        val port = reply?.array("streams").orEmpty()
+            .filterIsInstance<PlistValue.PDict>()
+            .firstOrNull { it.int("type") == STREAM_IAP2 }
+            ?.int("dataPort")?.takeIf { it in 1..65535 }?.toInt()
+        if (port == null) {
+            log.info("IAP2-WIFI", "Head unit does not use iAP2 over Wi-Fi")
+            return
+        }
+        log.info("IAP2-WIFI", "Opening iAP2 tunnel -> TCP $host:$port")
+        val tcp = connect(port)
+        val encrypted = HapEncryptedTransport(
+            tcp,
+            HapEncryptedStream(
+                writeKey = SessionKeys.mediaOutput(secret, connectionId),
+                readKey = SessionKeys.mediaInput(secret, connectionId)
+            )
+        )
+        scope.launch {
+            try {
+                Iap2Tunnel(encrypted, log).run()
+            } catch (e: IOException) {
+                log.info("IAP2-WIFI", "Tunnel closed: ${e.message}")
+            }
+        }
+    }
+
+    private fun audioStreamSetup(request: AudioStreamRequest, connectionId: Long, micPort: Int?): PlistValue.PDict {
+        val entry = linkedMapOf<String, PlistValue>(
+            "type" to PlistValue.PInt(request.type),
+            "audioType" to PlistValue.PString(request.audioType),
+            "audioFormat" to PlistValue.PInt(request.format.bit),
+            "streamConnectionID" to PlistValue.PInt(connectionId),
+            "audioLatencyMs" to PlistValue.PInt(request.audioLatencyMs.toLong())
+        )
+        if (request.type == CarPlayAudio.STREAM_MEDIA) {
+            entry["spf"] = PlistValue.PInt(request.format.samplesPerPacket.toLong())
+        }
+        if (micPort != null) {
+            entry["input"] = PlistValue.PBool(true)
+            entry["dataPort"] = PlistValue.PInt(micPort.toLong())
+        }
+        return PlistValue.PDict(mapOf("streams" to PlistValue.PArray(listOf(PlistValue.PDict(entry)))))
+    }
+
+    private inner class AudioSessionControl(
+        private val scope: CoroutineScope,
+        private val host: String,
+        private val sessionPath: String,
+        private val rtsp: RtspClient,
+        override val info: ReceiverInfo,
+        private val secret: ByteArray,
+        private val clock: MediaClock
+    ) : SessionControl {
+        private val mutex = Mutex()
+        private val activeStreams = ConcurrentHashMap<Long, Pair<ActiveAudioStream, List<Job>>>()
+
+        fun closeAll() {
+            for ((_, pair) in activeStreams) {
+                pair.first.downlink.close()
+                pair.first.uplink?.close()
+                pair.second.forEach { it.cancel() }
+            }
+            activeStreams.clear()
+        }
+
+        override suspend fun openAudioStream(
+            request: AudioStreamRequest,
+            onMicFrame: ((OpenedAudioPacket) -> Unit)?
+        ): ActiveAudioStream? = mutex.withLock {
+            val wantMic = request.wantMicrophone && onMicFrame != null && request.type == CarPlayAudio.STREAM_MAIN
+            val connectionId = random.nextLong() ushr 1
+            val downlinkUdp = network.openUdp()
+            val micUdp = if (wantMic) network.openUdp() else null
+            try {
+                val setupPlist = audioStreamSetup(request, connectionId, micUdp?.localPort)
+                log.info("AUDIO", "SETUP type=${request.type} ${request.audioType} ${request.format.codec}@${request.format.sampleRate}Hz mic=$wantMic")
+                val answer = rtsp.request("SETUP", sessionPath, setupPlist).bodyAsPlist() as? PlistValue.PDict
+                val accepted = answer?.array("streams").orEmpty()
+                    .filterIsInstance<PlistValue.PDict>()
+                    .firstOrNull { it.int("type") == request.type }
+                if (accepted == null) {
+                    log.info("AUDIO", "Head unit declined audio stream type=${request.type} (${request.audioType})")
+                    runCatching { downlinkUdp.close() }
+                    runCatching { micUdp?.close() }
+                    return null
+                }
+                val dataPort = port(accepted, "dataPort")
+                val controlPort = accepted.int("controlPort")?.takeIf { it in 1..65535 }?.toInt()
+                val ssrc = random.nextInt()
+                val downlink = AudioDownlinkStream(
+                    transport = downlinkUdp,
+                    host = host,
+                    dataPort = dataPort,
+                    controlPort = controlPort,
+                    key = SessionKeys.mediaOutput(secret, connectionId),
+                    streamType = request.type.toInt(),
+                    format = request.format,
+                    ssrc = ssrc,
+                    clock = clock
+                )
+                val uplink = if (micUdp != null && onMicFrame != null) {
+                    AudioUplinkStream(
+                        transport = micUdp,
+                        peerHost = host,
+                        key = SessionKeys.mediaInput(secret, connectionId),
+                        format = request.format,
+                        onFrame = onMicFrame
+                    )
+                } else null
+                val jobs = buildList {
+                    add(scope.launch { downlink.run() })
+                    if (uplink != null) add(scope.launch { uplink.run() })
+                }
+                val active = ActiveAudioStream(request.type, request.audioType, request.format, connectionId, downlink, uplink)
+                activeStreams[connectionId] = active to jobs
+                log.info("AUDIO", "Stream type=${request.type} (${request.audioType}) ready -> UDP $host:$dataPort" +
+                    (uplink?.let { ", mic <- :${it.localPort}" } ?: ""))
+                active
+            } catch (e: Throwable) {
+                runCatching { downlinkUdp.close() }
+                runCatching { micUdp?.close() }
+                throw e
+            }
+        }
+
+        override suspend fun closeAudioStream(stream: ActiveAudioStream): Unit = mutex.withLock {
+            stream.downlink.close()
+            stream.uplink?.close()
+            activeStreams.remove(stream.connectionId)?.second?.forEach { it.cancel() }
+            val body = PlistValue.PDict(
+                mapOf("streams" to PlistValue.PArray(listOf(PlistValue.PDict(mapOf("type" to PlistValue.PInt(stream.type))))))
+            )
+            log.info("AUDIO", "TEARDOWN type=${stream.type} (${stream.audioType})")
+            withContext(NonCancellable) {
+                withTimeoutOrNull(TEARDOWN_MS) { runCatching { rtsp.request("TEARDOWN", sessionPath, body) } }
+            }
+            Unit
+        }
+
+        override suspend fun sendModesChanged(
+            audioEntity: Int,
+            audioPermanentEntity: Int,
+            screenEntity: Int,
+            screenPermanentEntity: Int,
+            speechMode: Int,
+            inCall: Boolean
+        ) {
+            val params = PlistValue.PDict(
+                linkedMapOf(
+                    "resources" to PlistValue.PArray(
+                        listOf(
+                            PlistValue.PDict(
+                                linkedMapOf(
+                                    "resourceID" to PlistValue.PInt(CarPlayAudio.RESOURCE_SCREEN.toLong()),
+                                    "entity" to PlistValue.PInt(screenEntity.toLong()),
+                                    "permanentEntity" to PlistValue.PInt(screenPermanentEntity.toLong())
+                                )
+                            ),
+                            PlistValue.PDict(
+                                linkedMapOf(
+                                    "resourceID" to PlistValue.PInt(CarPlayAudio.RESOURCE_AUDIO.toLong()),
+                                    "entity" to PlistValue.PInt(audioEntity.toLong()),
+                                    "permanentEntity" to PlistValue.PInt(audioPermanentEntity.toLong())
+                                )
+                            )
+                        )
+                    ),
+                    "appStates" to PlistValue.PArray(
+                        listOf(
+                            PlistValue.PDict(
+                                linkedMapOf(
+                                    "appStateID" to PlistValue.PInt(CarPlayAudio.APP_STATE_SPEECH.toLong()),
+                                    "entity" to PlistValue.PInt(
+                                        if (speechMode == CarPlayAudio.SPEECH_NONE) CarPlayAudio.ENTITY_ACCESSORY.toLong()
+                                        else CarPlayAudio.ENTITY_CONTROLLER.toLong()
+                                    ),
+                                    "speechMode" to PlistValue.PInt(speechMode.toLong())
+                                )
+                            ),
+                            PlistValue.PDict(
+                                linkedMapOf(
+                                    "appStateID" to PlistValue.PInt(CarPlayAudio.APP_STATE_PHONE_CALL.toLong()),
+                                    "entity" to PlistValue.PInt(
+                                        if (inCall) CarPlayAudio.ENTITY_CONTROLLER.toLong()
+                                        else CarPlayAudio.ENTITY_ACCESSORY.toLong()
+                                    )
+                                )
+                            )
+                        )
+                    )
+                )
+            )
+            sendCommand("modesChanged", params)
+        }
+
+        override suspend fun duckAudio(durationMs: Int, volumeDb: Double) {
+            sendCommand(
+                "duckAudio",
+                PlistValue.PDict(
+                    linkedMapOf(
+                        "durationMs" to PlistValue.PInt(durationMs.toLong()),
+                        "volume" to PlistValue.PReal(volumeDb)
+                    )
+                )
+            )
+        }
+
+        override suspend fun unduckAudio(durationMs: Int) {
+            sendCommand(
+                "unduckAudio",
+                PlistValue.PDict(mapOf("durationMs" to PlistValue.PInt(durationMs.toLong())))
+            )
+        }
+
+        private suspend fun sendCommand(type: String, params: PlistValue.PDict) {
+            val plist = PlistValue.PDict(linkedMapOf("type" to PlistValue.PString(type), "params" to params))
+            rtsp.request("POST", "/command", plist)
+        }
+    }
+
+    private fun port(dict: PlistValue.PDict?, key: String): Int {
+        val value = dict?.int(key)
+        if (value == null || value !in 1..65535) throw IOException("Head unit returned no usable $key")
+        return value.toInt()
+    }
+
+    private fun hostPort(host: String, port: Int) = if (':' in host) "[${host.substringBefore('%')}]:$port" else "$host:$port"
+
+    private companion object {
+        /** AirPlay protocol level this sender follows, not a product claim. */
+        const val PROTOCOL_VERSION = "980.67.2"
+        const val STREAM_IAP2 = 130L
+        const val IAP2_CLIENT_TYPE_UUID = "E9459FD0-BCAD-4C45-820F-1E72447EF2F2"
+        const val FEEDBACK_MS = 2_000L
+        const val FEEDBACK_TIMEOUT_MS = 20_000L
+        const val TEARDOWN_MS = 1_000L
+    }
+}

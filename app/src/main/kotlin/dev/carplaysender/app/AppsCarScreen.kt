@@ -1,0 +1,480 @@
+package dev.carplaysender.app
+
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.graphics.Rect
+import android.media.session.MediaController
+import android.os.RemoteException
+import android.provider.Settings
+import android.view.Surface
+import dev.carplaysender.launcher.AppCatalog
+import dev.carplaysender.launcher.CarLauncher
+import dev.carplaysender.launcher.CarLauncherHost
+import dev.carplaysender.launcher.CarLayout
+import dev.carplaysender.launcher.CarPage
+import dev.carplaysender.launcher.CarPreferences
+import dev.carplaysender.launcher.CarUiState
+import dev.carplaysender.launcher.HomeActivity
+import dev.carplaysender.launcher.Place
+import dev.carplaysender.launcher.SidebarActivity
+import dev.carplaysender.launcher.SplitApps
+import dev.carplaysender.launcher.SplitChoice
+import dev.carplaysender.launcher.SplitHandleActivity
+import dev.carplaysender.launcher.homeMapSplit
+import dev.carplaysender.launcher.split
+import dev.carplaysender.launcher.homeMapSplit
+import dev.carplaysender.launcher.splitChoice
+import dev.carplaysender.launcher.stacked
+import dev.carplaysender.launcher.withNewest
+import dev.carplaysender.protocol.api.DisplayConfig
+import dev.carplaysender.protocol.api.DisplaySource
+import dev.carplaysender.protocol.hid.CarButton
+import dev.carplaysender.protocol.hid.HidInputEvent
+import dev.carplaysender.shizuku.CarWindow
+import dev.carplaysender.shizuku.ICarDisplayService
+import dev.carplaysender.shizuku.InjectionStats
+import dev.carplaysender.shizuku.ShizukuDisplaySource
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
+
+/**
+ * The car screen with real apps: our launcher's sidebar and home page plus any app beside them,
+ * on a Shizuku display. Sidebar and content are separate windows that never overlap, so touching
+ * one does not bring it in front of the other.
+ */
+class AppsCarScreen(
+    private val context: Context,
+    service: ICarDisplayService,
+    surface: Surface,
+    private val log: (String) -> Unit,
+    private val onAssistantStarted: suspend () -> Unit = {},
+    onStats: (InjectionStats) -> Unit = {}
+) : DisplaySource, CarLauncherHost {
+    override val sourceId = "apps"
+
+    private val display = ShizukuDisplaySource(service, surface, onStats)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + CoroutineExceptionHandler { _, e -> log("The launcher had a problem: ${e.message}") })
+    private val mutex = Mutex()
+    private lateinit var layout: CarLayout
+    private var gap = 0
+    private val placed = mutableSetOf<Int>()
+    @Volatile private var fraction = 0.5f
+    @Volatile private var embeddedMapApp: String? = null
+    private val _state = MutableStateFlow(CarUiState())
+    override val state: StateFlow<CarUiState> = _state.asStateFlow()
+
+    private val sidebar = ComponentName(context, SidebarActivity::class.java)
+    private val home = ComponentName(context, HomeActivity::class.java)
+    private val handle = ComponentName(context, SplitHandleActivity::class.java)
+    private val assistant = findAssistant()
+    val assistantPackage: String? get() = assistant?.packageName
+
+    override suspend fun start(config: DisplayConfig) {
+        layout = CarLauncher.layout(config.widthPixels, config.heightPixels, config.densityDpi)
+        gap = (SplitHandleActivity.GAP.value * config.densityDpi / 160).roundToInt()
+        _state.update { it.copy(stacked = layout.stacked, assistant = assistant?.packageName) }
+        display.start(config)
+        CarLauncher.host.value = this
+        try {
+            check(start(sidebar, layout.sidebar) && start(home, layout.content)) { "Android refused to start the launcher" }
+        } catch (e: Exception) {
+            stop()
+            throw e
+        }
+        scope.launch {
+            AppCatalog.refresh(context)
+            mutex.withLock {
+                attempt("embed live map") {
+                    if (_state.value.page == CarPage.HOME && _state.value.split == null && _state.value.visibleApps.isEmpty()) {
+                        embedHomeMap()
+                    }
+                }
+            }
+        }
+        scope.launch {
+            while (true) {
+                mutex.withLock { attempt("read the car display") { refresh() } }
+                delay(REFRESH_MS)
+            }
+        }
+    }
+
+    private suspend fun start(activity: ComponentName, bounds: Rect) = display.launch(activity.packageName, activity.className, bounds)
+
+    private val CarWindow.activity get() = ComponentName.unflattenFromString(component)
+    private val CarWindow.app get() = component.substringBefore('/')
+
+    private suspend fun window(activity: ComponentName) = display.windows().firstOrNull { it.activity == activity }
+
+    /** Windows of apps, topmost first. Those behind the home page are open, but nobody can see them. */
+    private fun appWindows(all: List<CarWindow>) =
+        all.takeWhile { it.activity != home }.filter { it.app != context.packageName && !isAssistantOverlay(it.app) }
+
+    private suspend fun refresh() {
+        val all = display.windows()
+        val embedded = embeddedMapApp
+        if (embedded != null) {
+            val mapWindow = all.firstOrNull { it.app == embedded }
+            val intruding = all.takeWhile { it.activity != home && it.app != embedded }
+                .filter { it.app != context.packageName && !isAssistantOverlay(it.app) }
+            if (intruding.isNotEmpty() || mapWindow == null) {
+                // Another app opened on top, or the map exited: leave embedded-home mode cleanly.
+                embeddedMapApp = null
+                _state.update { it.copy(homeMapEmbedded = false) }
+                all.firstOrNull { it.activity == home }?.let { display.resize(it, layout.content) }
+            } else {
+                // Keep embedded map and home widgets locked in their non-overlapping panes.
+                val hs = layout.homeMapSplit()
+                if (hs != null && mapWindow.bounds != hs.map) display.resize(mapWindow, hs.map)
+                val token = display.mediaSession()
+                _state.update { old ->
+                    old.copy(
+                        visibleApps = emptyList(),
+                        media = if (old.media?.sessionToken == token) old.media else token?.let { MediaController(context, it) }
+                    )
+                }
+                return
+            }
+        }
+
+        val windows = appWindows(all)
+        val apps = windows.map { it.app }.distinct()
+        _state.value.split?.let { split ->
+            val remaining = listOf(split.first, split.second).filter(apps::contains)
+            // One half was closed, or an app opened another one on top of both.
+            if (remaining.size < 2 || apps.first() !in remaining) {
+                _state.update { it.copy(split = null) }
+                windows.firstOrNull()?.let { display.resize(it, layout.content) }
+            }
+        }
+        placeNewWindows(windows)
+        val token = display.mediaSession()
+        _state.update { old ->
+            old.copy(
+                visibleApps = old.split?.let { listOf(it.first, it.second) } ?: apps.take(1),
+                media = if (old.media?.sessionToken == token) old.media else token?.let { MediaController(context, it) }
+            )
+        }
+    }
+
+    private fun preferredMapPackage(): String? {
+        val settings = CarPreferences.get(context).settings.value
+        return AppCatalog.current.value?.mapApp(settings)?.packageName
+    }
+
+    private suspend fun embedHomeMap(): Boolean {
+        val hs = layout.homeMapSplit() ?: return false
+        val mapPkg = preferredMapPackage() ?: return false
+        val mapActivity = context.packageManager.getLaunchIntentForPackage(mapPkg)?.component ?: return false
+        if (!start(home, hs.widgets)) return false
+        if (start(mapActivity, hs.map)) {
+            embeddedMapApp = mapPkg
+            _state.update { it.copy(page = CarPage.HOME, split = null, homeMapEmbedded = true) }
+            return true
+        }
+        start(home, layout.content)
+        embeddedMapApp = null
+        _state.update { it.copy(homeMapEmbedded = false) }
+        return false
+    }
+
+    private suspend fun clearEmbeddedHomeMap() {
+        if (embeddedMapApp == null && !_state.value.homeMapEmbedded) return
+        embeddedMapApp = null
+        _state.update { it.copy(homeMapEmbedded = false) }
+        window(home)?.let { if (it.bounds != layout.content) display.resize(it, layout.content) }
+    }
+
+    /** Apps open windows by themselves too, wherever Android puts them. Corrected once each, so that no app and we fight over it. */
+    private suspend fun placeNewWindows(windows: List<CarWindow>) {
+        val split = _state.value.split
+        val parts = layout.split(fraction, gap)
+        for (window in windows) {
+            if (!placed.add(window.taskId)) continue
+            val bounds = when (window.app) {
+                split?.first -> parts.first
+                split?.second -> parts.second
+                else -> layout.content
+            }
+            if (window.bounds != bounds) display.resize(window, bounds)
+        }
+        placed.retainAll(display.windows().map { it.taskId }.toSet())
+    }
+
+    override fun open(packageName: String) = act("open $packageName") {
+        clearEmbeddedHomeMap()
+        if (openAt(packageName, layout.content)) _state.update { it.copy(page = CarPage.HOME, split = null, homeMapEmbedded = false) }
+    }
+
+    override fun openBeside(packageName: String) = act("open $packageName beside") {
+        clearEmbeddedHomeMap()
+        val first = _state.value.recentApps.firstOrNull()
+        when {
+            first == null -> if (openAt(packageName, layout.content)) _state.update { it.copy(page = CarPage.HOME, split = null, homeMapEmbedded = false) }
+            first == packageName -> return@act
+            else -> {
+                fraction = 0.5f
+                val parts = layout.split(fraction, gap)
+                if (openAt(packageName, parts.second) && openAt(first, parts.first)) {
+                    _state.update { it.copy(page = CarPage.HOME, split = SplitApps(first, packageName), splitFraction = fraction, homeMapEmbedded = false) }
+                    start(handle, parts.handle)
+                }
+            }
+        }
+    }
+
+    override fun endSplit() = act("end split screen") { keepOnly(_state.value.split?.first ?: return@act) }
+
+    override fun swapSplit() = act("swap split screen") {
+        val split = _state.value.split ?: return@act
+        val swapped = SplitApps(split.second, split.first)
+        val nextFraction = (1f - fraction).coerceIn(0.25f, 0.75f)
+        fraction = nextFraction
+        val parts = layout.split(nextFraction, gap)
+        val windows = display.windows()
+        windows.firstOrNull { it.app == swapped.first }?.let { display.resize(it, parts.first) }
+        windows.firstOrNull { it.app == swapped.second }?.let { display.resize(it, parts.second) }
+        windows.firstOrNull { it.activity == handle }?.let { display.resize(it, parts.handle) }
+        _state.update { it.copy(split = swapped, splitFraction = nextFraction) }
+        focusApp(swapped.first)
+    }
+
+    override fun dragSplit(active: Boolean) = act("move the split handle") {
+        val split = _state.value.split ?: return@act
+        window(handle)?.let { handleWindow ->
+            if (active) {
+                // Reorder above both split apps atomically so the drag preview and swap pill overlay them.
+                display.raiseAndResize(handleWindow, layout.content)
+            } else {
+                display.resize(handleWindow, layout.split(fraction, gap).handle)
+                focusApp(split.first)
+            }
+        }
+    }
+
+    override fun splitFractionAt(x: Float, y: Float): Float {
+        val area = layout.content
+        val span = (if (layout.stacked) area.height() else area.width()) - gap
+        if (span <= 0) return 0.5f
+        val position = if (layout.stacked) (y - area.top - gap / 2f) / span else (x - area.left - gap / 2f) / span
+        return position.coerceIn(0f, 1f)
+    }
+
+    override fun resizeSplit(fraction: Float) = act("resize split screen") {
+        val split = _state.value.split ?: return@act
+        when (val choice = splitChoice(fraction)) {
+            SplitChoice.OnlyFirst -> keepOnly(split.first)
+            SplitChoice.OnlySecond -> keepOnly(split.second)
+            is SplitChoice.Resize -> {
+                this.fraction = choice.fraction
+                val parts = layout.split(choice.fraction, gap)
+                val windows = display.windows()
+                windows.firstOrNull { it.app == split.first }?.let { display.resize(it, parts.first) }
+                windows.firstOrNull { it.app == split.second }?.let { display.resize(it, parts.second) }
+                windows.firstOrNull { it.activity == handle }?.let { display.resize(it, parts.handle) }
+                _state.update { it.copy(splitFraction = choice.fraction) }
+                focusApp(split.first) // the drag gave focus to the handle, which ignores keys
+            }
+        }
+    }
+
+    /** Ends split screen; without its state the handle closes itself. */
+    private suspend fun keepOnly(packageName: String) {
+        _state.update { it.copy(split = null) }
+        display.windows().firstOrNull { it.app == packageName }?.let { display.resize(it, layout.content) }
+        focusApp(packageName)
+        remember(packageName)
+    }
+
+    private suspend fun focusApp(packageName: String) {
+        display.windows().firstOrNull { it.app == packageName }?.let { display.focus(it) }
+    }
+
+    override fun talkToAssistant() = act("start the assistant") {
+        onAssistantStarted()
+        if (assistant != null && !display.startAssistant(assistant, layout.content)) log("The assistant did not open")
+    }
+
+    /** The part of the phone's assistant that listens right away, as a headset button would start it. */
+    private fun findAssistant(): ComponentName? {
+        val chosen = try {
+            Settings.Secure.getString(context.contentResolver, "assistant")?.let(ComponentName::unflattenFromString)?.packageName
+        } catch (e: SecurityException) {
+            null
+        }
+        val able = context.packageManager.queryIntentActivities(Intent(Intent.ACTION_VOICE_COMMAND), 0).map { it.activityInfo }.filter { it.exported }
+        return (able.firstOrNull { it.packageName == chosen } ?: able.firstOrNull { it.packageName == GOOGLE })
+            ?.let { ComponentName(it.packageName, it.name) }
+            ?: chosen?.let { ComponentName(it, "") }
+    }
+
+    /** The assistant's window lies over the app in use; it is not that app. */
+    private fun isAssistantOverlay(packageName: String) = packageName == assistant?.packageName && packageName !in _state.value.recentApps
+
+    override fun show(page: CarPage) = act("show $page") {
+        // The picker is for whatever is on screen, also if the user did not open it from here.
+        if (page == CarPage.PICK_FOR_SPLIT) _state.value.visibleApps.firstOrNull { AppCatalog.current.value?.find(it) != null }?.let(::remember)
+        if (page == CarPage.HOME) {
+            if (!embedHomeMap()) {
+                embeddedMapApp = null
+                _state.update { it.copy(page = CarPage.HOME, split = null, homeMapEmbedded = false) }
+                start(home, layout.content)
+            }
+        } else {
+            embeddedMapApp = null
+            _state.update { it.copy(page = page, split = null, homeMapEmbedded = false) }
+            start(home, layout.content)
+        }
+    }
+
+    override fun navigateTo(place: Place) = act("navigate") {
+        val settings = CarPreferences.get(context).settings.value
+        val app = AppCatalog.current.value?.mapApp(settings)?.packageName ?: return@act
+        clearEmbeddedHomeMap()
+        val uri = if (app == WAZE) "waze://?favorite=${place.query}&navigate=yes" else "geo:0,0?q=${place.query}"
+        if (display.view(app, uri, layout.content)) remember(app)
+    }
+
+    private suspend fun openAt(packageName: String, bounds: Rect): Boolean {
+        val activity = context.packageManager.getLaunchIntentForPackage(packageName)?.component
+        val opened = activity != null && start(activity, bounds)
+        if (opened) remember(packageName) else log("Could not open $packageName on the car screen")
+        return opened
+    }
+
+    private fun remember(packageName: String) =
+        _state.update { it.copy(recentApps = it.recentApps.withNewest(packageName)) }
+
+    /** Runs a launcher command after any earlier one, then brings the state up to date. */
+    private fun act(what: String, block: suspend () -> Unit) {
+        scope.launch {
+            mutex.withLock {
+                attempt(what) {
+                    block()
+                    refresh()
+                }
+            }
+        }
+    }
+
+    private suspend fun attempt(what: String, block: suspend () -> Unit) {
+        try {
+            block()
+        } catch (e: IllegalStateException) { // reported by the service
+            log("Could not $what: ${e.message}")
+        } catch (e: RemoteException) {
+            // The service died; whoever watches ShizukuAccess replaces this screen.
+        }
+    }
+
+    private var homeHeld = false
+    private var voiceHeld = false
+    private var nudge = 0
+
+    /**
+     * Home and sideways nudges of the knob move between the launcher and the open app, which no
+     * single app could do. Pressing Home while already on the home page toggles focus to the
+     * sidebar so rotary-only controllers without sideways nudge can reach it. Everything else goes
+     * to the window that has focus.
+     */
+    override fun onHidEvent(event: HidInputEvent) {
+        when {
+            event is HidInputEvent.Button && event.key == CarButton.HOME -> {
+                if (event.pressed && !homeHeld) {
+                    if (_state.value.visibleApps.isEmpty() && _state.value.page == CarPage.HOME) {
+                        focusSidebar()
+                    } else {
+                        show(CarPage.HOME)
+                    }
+                }
+                homeHeld = event.pressed
+            }
+            event is HidInputEvent.Button && event.key == CarButton.VOICE_ASSISTANT -> {
+                if (event.pressed && !voiceHeld) talkToAssistant()
+                voiceHeld = event.pressed
+            }
+            event is HidInputEvent.Dpad && (event.left || event.right || nudge != 0) -> {
+                val next = if (event.left) -1 else if (event.right) 1 else 0
+                val changed = next != nudge
+                nudge = next
+                display.onHidEvent(HidInputEvent.Dpad(up = false, down = false, left = false, right = false)) // lets go of up and down
+                if (changed && next != 0) moveFocus(next)
+            }
+            else -> display.onHidEvent(event)
+        }
+    }
+
+    /** Toggles focus between the sidebar and the home page for rotary-only knobs without sideways nudge. */
+    private fun focusSidebar() = act("focus sidebar") {
+        val windows = display.windows()
+        val focused = windows.firstOrNull { it.activity != handle }?.activity
+        val target = if (focused == sidebar) {
+            windows.firstOrNull { it.activity == home }
+        } else {
+            windows.firstOrNull { it.activity == sidebar }
+        } ?: return@act
+        if (display.focus(target)) display.onHidEvent(HidInputEvent.RotaryKnob(1))
+    }
+
+    /** Moves the knob one window to the right (1) or left (-1): sidebar, first app, second app. */
+    private fun moveFocus(step: Int) = act("move focus") {
+        val windows = display.windows()
+        val split = _state.value.split
+        val embedded = embeddedMapApp
+        val row = when {
+            split != null -> listOfNotNull(
+                windows.firstOrNull { it.activity == sidebar },
+                windows.firstOrNull { it.app == split.first },
+                windows.firstOrNull { it.app == split.second }
+            )
+            embedded != null -> listOfNotNull(
+                windows.firstOrNull { it.activity == sidebar },
+                windows.firstOrNull { it.app == embedded },
+                windows.firstOrNull { it.activity == home }
+            )
+            else -> listOfNotNull(
+                windows.firstOrNull { it.activity == sidebar },
+                windows.firstOrNull { it.activity != sidebar && it.activity != handle }
+            )
+        }
+        val focused = windows.firstOrNull { it.activity != handle }?.taskId
+        val target = row.getOrNull(row.indexOfFirst { it.taskId == focused } + step) ?: return@act
+        // One step of the knob shows where focus went.
+        if (display.focus(target)) display.onHidEvent(HidInputEvent.RotaryKnob(1)) else log("Could not move focus to ${target.app}")
+    }
+
+    fun cancelTouch() = display.cancelTouch()
+
+    suspend fun setSurface(surface: Surface) = display.setSurface(surface)
+
+    override fun requestRefresh() = display.requestRefresh()
+
+    override suspend fun stop() = withContext(NonCancellable) {
+        CarLauncher.host.compareAndSet(this@AppsCarScreen, null)
+        scope.coroutineContext.job.cancelAndJoin()
+        display.stop()
+        AppCatalog.release()
+    }
+
+    private companion object {
+        const val REFRESH_MS = 1_000L
+        const val WAZE = "com.waze"
+        const val GOOGLE = "com.google.android.googlequicksearchbox"
+    }
+}

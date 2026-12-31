@@ -1,0 +1,219 @@
+package dev.carplaysender.protocol
+
+import dev.carplaysender.protocol.iap2.Iap2Bootstrap
+import dev.carplaysender.protocol.iap2.Iap2Constants
+import dev.carplaysender.protocol.iap2.Iap2ControlMessage
+import dev.carplaysender.protocol.iap2.Iap2LinkPacket
+import dev.carplaysender.protocol.iap2.Iap2Param
+import dev.carplaysender.protocol.net.BlockingStreamTransport
+import kotlinx.coroutines.runBlocking
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.assertThrows
+import java.io.DataInputStream
+import java.io.IOException
+import java.net.ServerSocket
+import java.net.Socket
+import kotlin.concurrent.thread
+
+class Iap2BootstrapTest {
+
+    /** The head unit's end of the link, written against the wire format rather than our link class. */
+    private class Accessory(socket: Socket) {
+        private val input = DataInputStream(socket.getInputStream())
+        private val output = socket.getOutputStream()
+        private var seq = 99
+        private var peerSeq = 0
+        private var pending = ByteArray(0)
+        val seen = mutableListOf<Int>()
+
+        fun open(window: Int, maxPacket: Int) {
+            output.write(Iap2Constants.DETECT_SEQUENCE)
+            input.readFully(ByteArray(6))
+            val syn = Iap2LinkPacket.buildSyn(seq, maxOutstanding = window, maxPacketSize = maxPacket, controlSessionId = 10)
+            output.write(syn.encode())
+            val answer = read()
+            check(answer.isSyn && answer.isAck && answer.ackNum == seq) { "bad SYN-ACK $answer" }
+            peerSeq = answer.seqNum
+            output.write(Iap2LinkPacket(Iap2Constants.CTRL_ACK, seq, peerSeq, 0).encode())
+        }
+
+        fun sendRawSynAndCheckSynAck(syn: Iap2LinkPacket) {
+            output.write(syn.encode())
+            while (true) {
+                val answer = read()
+                if (answer.isSyn && answer.isAck) {
+                    check(answer.payload.isNotEmpty()) { "expected SYN+ACK with payload, got $answer" }
+                    peerSeq = answer.seqNum
+                    return
+                }
+                if (answer.payload.isNotEmpty()) {
+                    peerSeq = answer.seqNum
+                    pending += answer.payload
+                }
+            }
+        }
+
+        private fun read(): Iap2LinkPacket {
+            val head = ByteArray(9).also(input::readFully)
+            val length = ((head[2].toInt() and 0xFF) shl 8) or (head[3].toInt() and 0xFF)
+            return Iap2LinkPacket.decode(head + ByteArray(length - 9).also(input::readFully))
+        }
+
+        fun send(id: Int, vararg params: Iap2Param, chunk: Int = 1000) {
+            for (part in Iap2ControlMessage(id, params.toList()).encode().toList().chunked(chunk)) {
+                seq = (seq + 1) and 0xFF
+                output.write(Iap2LinkPacket(Iap2Constants.CTRL_ACK, seq, peerSeq, 10, part.toByteArray()).encode())
+            }
+        }
+
+        fun expect(id: Int): Iap2ControlMessage {
+            while (true) {
+                if (pending.size >= 6) {
+                    val length = ((pending[2].toInt() and 0xFF) shl 8) or (pending[3].toInt() and 0xFF)
+                    if (pending.size >= length) {
+                        val message = Iap2ControlMessage.decode(pending.copyOf(length))
+                        pending = pending.copyOfRange(length, pending.size)
+                        seen += message.messageId
+                        if (message.messageId == id) return message
+                        continue
+                    }
+                }
+                val packet = read()
+                if (packet.payload.isEmpty()) continue
+                check(packet.seqNum == ((peerSeq + 1) and 0xFF)) { "gap: ${packet.seqNum} after $peerSeq" }
+                peerSeq = packet.seqNum
+                check(packet.sessionId == 10)
+                pending += packet.payload
+                output.write(Iap2LinkPacket(Iap2Constants.CTRL_ACK, seq, peerSeq, 0).encode())
+            }
+        }
+    }
+
+    private fun text(id: Int, value: String) = Iap2Param(id, value.toByteArray() + 0)
+
+    private fun <T> withAccessory(script: Accessory.() -> Unit, block: suspend (Iap2Bootstrap) -> T): T =
+        ServerSocket(0).use { server ->
+            var failure: Throwable? = null
+            val accessory = thread(isDaemon = true) {
+                try { server.accept().use { Accessory(it).script() } } catch (e: Throwable) { failure = e }
+            }
+            val socket = Socket("127.0.0.1", server.localPort)
+            try {
+                runBlocking { block(Iap2Bootstrap(BlockingStreamTransport(socket)) { }) }
+            } finally {
+                accessory.join(3000)
+                socket.close()
+                failure?.let { throw AssertionError("accessory script failed", it) }
+            }
+        }
+
+    private fun Accessory.identifyAndAuthenticate(certificateChunk: Int = 1000) {
+        expect(0x1D00)
+        send(0x1D01, text(0, "Mock car"))
+        expect(0x1D02)
+        expect(0xAA00)
+        send(0xAA01, Iap2Param(0, ByteArray(900) { 1 }), chunk = certificateChunk)
+        assertEquals(32, expect(0xAA02).param(0)!!.data.size)
+        send(0xAA03, Iap2Param(0, ByteArray(64)))
+        expect(0xAA05)
+        send(0x5000) // a subscription this sender does not serve
+    }
+
+    @Test
+    fun `bootstrap yields the head unit's Wi-Fi and AirPlay endpoint`() {
+        val endpoint = withAccessory({
+            open(window = 5, maxPacket = 2048)
+            identifyAndAuthenticate(certificateChunk = 100) // certificate split over ten packets
+            expect(0x5702)
+            send(0x5703, text(1, "CAR"), text(2, "secret123"), Iap2Param(3, byteArrayOf(2)), Iap2Param(4, byteArrayOf(36)))
+            assertEquals(1, expect(0x4300).param(1)!!.asGroup().single().asUnsigned())
+            val wireless = Iap2ControlMessage.encodeParams(listOf(text(0, "CAR"), text(1, "secret123"),
+                Iap2Param(2, byteArrayOf(36)), text(3, "192.168.49.1"), text(3, "fe80::1"), Iap2Param(4, byteArrayOf(2))))
+            send(0x4301, Iap2Param(1, wireless), Iap2Param(2, byteArrayOf(0, 0, 0x1B, 0x59)), text(4, "0f".repeat(32)), text(5, "1.0"))
+            assertTrue(0x4E0D in seen)
+        }) { it.negotiate() }
+
+        assertEquals("Mock car", endpoint.accessoryName)
+        assertEquals("CAR" to "secret123", endpoint.wifi.ssid to endpoint.wifi.passphrase)
+        assertEquals(36, endpoint.wifi.channel)
+        assertEquals(listOf("192.168.49.1", "fe80::1"), endpoint.hosts)
+        assertEquals(7001, endpoint.port)
+        assertEquals(List(32) { 15.toByte() }, endpoint.publicKey!!.toList())
+    }
+
+    @Test
+    fun `small packets and a window of one still work`() {
+        val endpoint = withAccessory({
+            open(window = 1, maxPacket = 24)
+            identifyAndAuthenticate()
+            expect(0x5702)
+            send(0x5703, text(1, "CAR"), text(2, "secret123"))
+            expect(0x4300)
+            send(0x4301, Iap2Param(2, byteArrayOf(0, 0, 0x1B, 0x58)))
+        }) { it.negotiate() }
+        assertEquals("CAR", endpoint.wifi.ssid)
+        assertEquals(7000, endpoint.port)
+    }
+
+    @Test
+    fun `NBT Evo bootstrap succeeds without 0x4301`() {
+        ServerSocket(0).use { server ->
+            var failure: Throwable? = null
+            val accessory = thread(isDaemon = true) {
+                try {
+                    server.accept().use { sock ->
+                        Accessory(sock).apply {
+                            open(window = 5, maxPacket = 2048)
+                            identifyAndAuthenticate()
+                            expect(0x5702)
+                            send(0x5703, text(1, "MINI-CARPLAY"), text(2, "mini-pass"), Iap2Param(4, byteArrayOf(36)))
+                            expect(0x4300)
+                            Thread.sleep(300)
+                        }
+                    }
+                } catch (e: Throwable) { failure = e }
+            }
+            val socket = Socket("127.0.0.1", server.localPort)
+            try {
+                val endpoint = runBlocking {
+                    Iap2Bootstrap(BlockingStreamTransport(socket), startSessionTimeoutMs = 100L) { }.negotiate()
+                }
+                assertEquals("Mock car", endpoint.accessoryName)
+                assertEquals("MINI-CARPLAY", endpoint.wifi.ssid)
+                assertEquals("mini-pass", endpoint.wifi.passphrase)
+                assertEquals(36, endpoint.wifi.channel)
+                assertEquals(emptyList<String>(), endpoint.hosts)
+                assertEquals(7000, endpoint.port)
+            } finally {
+                accessory.join(3000)
+                socket.close()
+                failure?.let { throw AssertionError("accessory script failed", it) }
+            }
+        }
+    }
+
+    @Test
+    fun `EntryNav2 repeated SYN after handshake receives SYN+ACK with payload`() {
+        val endpoint = withAccessory({
+            open(window = 5, maxPacket = 2048)
+            // Re-send SYN after handshake, as EntryNav2 head units do.
+            val syn = Iap2LinkPacket.buildSyn(99, maxOutstanding = 5, maxPacketSize = 2048, controlSessionId = 10)
+            sendRawSynAndCheckSynAck(syn)
+            identifyAndAuthenticate()
+            expect(0x5702)
+            send(0x5703, text(1, "ENTRYNAV"), text(2, "pass1234"))
+            expect(0x4300)
+            send(0x4301, Iap2Param(2, byteArrayOf(0, 0, 0x1B, 0x58)))
+        }) { it.negotiate() }
+        assertEquals("ENTRYNAV", endpoint.wifi.ssid)
+    }
+
+    @Test
+    fun `losing the link during the bootstrap is reported`() {
+        withAccessory({ open(window = 5, maxPacket = 2048); expect(0x1D00) }) { bootstrap ->
+            assertThrows<IOException> { runBlocking { bootstrap.negotiate() } }
+        }
+    }
+}

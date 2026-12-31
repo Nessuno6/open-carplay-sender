@@ -1,0 +1,345 @@
+package dev.carplaysender.protocol.session
+
+import dev.carplaysender.protocol.api.ByteStreamTransport
+import dev.carplaysender.protocol.api.DatagramTransport
+import dev.carplaysender.protocol.api.DisplayConfig
+import dev.carplaysender.protocol.api.NetworkBinder
+import dev.carplaysender.protocol.api.SessionStage
+import dev.carplaysender.protocol.api.WifiCredentials
+import dev.carplaysender.protocol.bplist.PlistValue
+import dev.carplaysender.protocol.crypto.AccessoryIdentity
+import dev.carplaysender.protocol.crypto.ControllerIdentity
+import dev.carplaysender.protocol.crypto.CryptoPrimitives
+import dev.carplaysender.protocol.hid.HidInputEvent
+import dev.carplaysender.protocol.net.BlockingStreamTransport
+import dev.carplaysender.protocol.net.UdpTransport
+import dev.carplaysender.protocol.rtsp.CarPlayVideoHeader
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.Assertions.assertArrayEquals
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.assertThrows
+import org.junit.jupiter.api.fail
+import java.net.DatagramSocket
+import java.net.Socket
+import java.nio.ByteBuffer
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+
+class CarPlaySessionTest {
+    private val receiver = MockReceiver()
+    private val identity = ControllerIdentity("test-phone", CryptoPrimitives.generateEd25519KeyPair())
+    private val store = object : PairingStore {
+        val saved = HashMap<String, AccessoryIdentity>()
+        override fun find(deviceId: String) = saved[deviceId]
+        override fun save(deviceId: String, accessory: AccessoryIdentity) { saved[deviceId] = accessory }
+    }
+    private val loopback = object : NetworkBinder {
+        override suspend fun connectToCarAp(credentials: WifiCredentials) = Unit
+        override suspend fun openTcp(host: String, port: Int): ByteStreamTransport =
+            withContext(Dispatchers.IO) { BlockingStreamTransport(Socket(host, port)) }
+        override suspend fun openUdp(bindPort: Int): DatagramTransport = UdpTransport(DatagramSocket(bindPort))
+        override suspend fun release() = Unit
+    }
+    private val stages = LinkedBlockingQueue<SessionStage>()
+
+    private inner class Delegate : SessionDelegate {
+        val ready = CompletableDeferred<Pair<DisplayConfig, VideoStream>>()
+        val controlReady = CompletableDeferred<Pair<ReceiverInfo, SessionControl>>()
+        val hid = LinkedBlockingQueue<HidInputEvent>()
+        val keyFrames = LinkedBlockingQueue<Unit>()
+        val night = LinkedBlockingQueue<Boolean>()
+        val siri = LinkedBlockingQueue<Int>()
+        val modeChanges = LinkedBlockingQueue<ModeChangeRequest>()
+        val uiRequests = LinkedBlockingQueue<String>()
+        override suspend fun onVideoReady(display: DisplayConfig, video: VideoStream) { ready.complete(display to video) }
+        override suspend fun onSessionReady(info: ReceiverInfo, control: SessionControl) { controlReady.complete(info to control) }
+        override fun onHidEvent(event: HidInputEvent) { hid.add(event) }
+        override fun onKeyFrameRequested() { keyFrames.add(Unit) }
+        override fun onNightMode(night: Boolean) { this.night.add(night) }
+        override fun onSiriRequest(action: Int) { siri.add(action) }
+        override fun onChangeModes(request: ModeChangeRequest) { modeChanges.add(request) }
+        override fun onRequestUi(url: String) { uiRequests.add(url) }
+    }
+
+    private fun session(delegate: Delegate) = CarPlaySession(
+        loopback, identity, store, SenderDescription("Test phone", "02:00:00:00:00:01", "17"), delegate, { }, stages::add
+    )
+
+    private fun <T : Any> LinkedBlockingQueue<T>.next(): T = poll(5, TimeUnit.SECONDS) ?: fail("timed out")
+
+    @AfterEach
+    fun tearDown() {
+        receiver.close()
+        assertNull(receiver.failure, "mock receiver failed: ${receiver.failure}")
+    }
+
+    private fun startCode(vararg nal: Int) = byteArrayOf(0, 0, 0, 1) + ByteArray(nal.size) { nal[it].toByte() }
+
+    @Test
+    fun `first connection pairs, encrypts, streams video and delivers input`() = runBlocking {
+        val delegate = Delegate()
+        val running = async(Dispatchers.Default) { session(delegate).run("127.0.0.1", receiver.port) }
+        val (display, video) = withTimeout(10_000) { delegate.ready.await() }
+        assertEquals(1280 to 720, display.widthPixels to display.heightPixels)
+        assertEquals(30, display.maxFps)
+
+        video.submitConfig(byteArrayOf(0x67, 0x42, 0, 0x1E), byteArrayOf(0x68, 0x11))
+        video.submitFrame(startCode(0x65, 1, 2, 3), true)
+        video.submitFrame(startCode(0x41, 4), false)
+        val config = receiver.video.next()
+        assertEquals(CarPlayVideoHeader.OPCODE_CODEC_DATA, config.first)
+        assertEquals(1, config.second[0].toInt())
+        val key = receiver.video.next()
+        assertArrayEquals(byteArrayOf(0, 0, 0, 4, 0x65, 1, 2, 3), key.second)
+        val delta = receiver.video.next()
+        assertArrayEquals(byteArrayOf(0, 0, 0, 2, 0x41, 4), delta.second)
+        assertTrue(java.lang.Long.compareUnsigned(delta.third.timestamp, key.third.timestamp) >= 0)
+
+        receiver.sendCommand(PlistValue.PDict(mapOf("type" to PlistValue.PString("hidSendReport"),
+            "uuid" to PlistValue.PString("2a"), "hidReport" to PlistValue.PData(byteArrayOf(-2)))))
+        assertEquals(HidInputEvent.RotaryKnob(-2), delegate.hid.next())
+        assertTrue(receiver.acks.next().startsWith("RTSP/1.0 200 OK\r\nCSeq: 1\r\n"))
+        receiver.sendCommand(PlistValue.PDict(mapOf("type" to PlistValue.PString("forceKeyFrame"))))
+        delegate.keyFrames.next()
+        receiver.sendCommand(PlistValue.PDict(mapOf("type" to PlistValue.PString("setNightMode"),
+            "params" to PlistValue.PDict(mapOf("nightMode" to PlistValue.PBool(true))))))
+        assertEquals(true, delegate.night.next())
+
+        val reply = ByteBuffer.wrap(receiver.timingReplies.next())
+        assertEquals(211, reply.get(1).toInt() and 0xFF)
+        assertEquals(0x1122334455667788, reply.getLong(8))
+        assertEquals(System.currentTimeMillis() / 1000.0 + 2_208_988_800L, (reply.getLong(24) ushr 32).toDouble(), 5.0)
+
+        receiver.endSession()
+        withTimeout(5_000) { running.await() }
+
+        val log = receiver.requests.toList()
+        assertEquals(listOf("GET /info (clear)", "POST /pair-setup (clear)", "POST /pair-setup (clear)", "POST /pair-setup (clear)",
+            "POST /pair-verify (clear)", "POST /pair-verify (clear)", "GET /info", "SETUP", "RECORD", "SETUP"), log.take(10))
+        assertEquals("TEARDOWN", log.last())
+        assertTrue(stages.any { it is SessionStage.Streaming })
+    }
+
+    private fun connectOnce() = runBlocking {
+        val delegate = Delegate()
+        val job = launch(Dispatchers.Default) { session(delegate).run("127.0.0.1", receiver.port) }
+        withTimeout(10_000) { delegate.ready.await() }
+        withTimeout(5_000) { job.cancelAndJoin() }
+        receiver.requests.toList().also { receiver.requests.clear() }
+    }
+
+    @Test
+    fun `later connections skip pair-setup and recover when the head unit forgot the phone`() {
+        assertTrue(connectOnce().any { "/pair-setup" in it })
+        assertTrue(connectOnce().none { "/pair-setup" in it })
+        receiver.controllers.clear()
+        assertEquals(3, connectOnce().count { "/pair-setup" in it })
+    }
+
+    @Test
+    fun `a head unit with a different identity is refused, not silently re-paired`() {
+        connectOnce()
+        receiver.identity = CryptoPrimitives.generateEd25519KeyPair()
+        assertThrows<ReceiverIdentityChangedException> { connectOnce() }
+        receiver.controllers.clear()
+        assertThrows<ReceiverIdentityChangedException> { connectOnce() }
+    }
+
+    @Test
+    fun `a wrong setup code fails without storing a pairing`() {
+        MockReceiver(setupCode = "0000").use { other ->
+            assertThrows<IllegalArgumentException> {
+                runBlocking { session(Delegate()).run("127.0.0.1", other.port) }
+            }
+        }
+        assertTrue(store.saved.isEmpty())
+    }
+
+    @Test
+    fun `a stalled network drops frames until the next keyframe`() = runBlocking {
+        val written = LinkedBlockingQueue<Int>()
+        val gate = CompletableDeferred<Unit>()
+        val stalled = object : ByteStreamTransport {
+            override suspend fun read(buffer: ByteArray, offset: Int, length: Int): Int = awaitCancellation()
+            override suspend fun write(data: ByteArray, offset: Int, length: Int) { gate.await(); written.add(length) }
+            override suspend fun flush() = Unit
+            override fun close() = Unit
+        }
+        var keyFrameRequests = 0
+        val video = VideoStream(stalled, ByteArray(32), MediaClock()) { keyFrameRequests++ }
+        val job = launch(Dispatchers.Default) { video.run() }
+        repeat(20) { video.submitFrame(startCode(0x41, it), false) }
+        assertEquals(1, keyFrameRequests)
+        gate.complete(Unit)
+        repeat(6) { written.next() }
+        Thread.sleep(50)
+        val before = video.sentFrames
+        video.submitFrame(startCode(0x41, 1), false) // still undecodable
+        video.submitFrame(startCode(0x65, 1), true)
+        withTimeout(5_000) { while (video.sentFrames != before + 1) kotlinx.coroutines.delay(5) }
+        assertEquals(21, video.sentFrames + video.droppedFrames - 1)
+        job.cancelAndJoin()
+    }
+
+    @Test
+    fun `a head unit that stops answering is a failure, not a cancellation`() {
+        val silent = object : ByteStreamTransport {
+            override suspend fun read(buffer: ByteArray, offset: Int, length: Int): Int = awaitCancellation()
+            override suspend fun write(data: ByteArray, offset: Int, length: Int) = Unit
+            override suspend fun flush() = Unit
+            override fun close() = Unit
+        }
+        assertThrows<java.io.IOException> {
+            runBlocking { RtspClient(silent, "car:7000", { }, timeoutMs = 50).request("GET", "/info") }
+        }
+    }
+
+    @Test
+    fun `a key vouched for over Bluetooth is enforced and may replace an old record`() {
+        fun connect(expected: ByteArray) = runBlocking {
+            val delegate = Delegate()
+            val job = async(Dispatchers.Default) { session(delegate).run("127.0.0.1", receiver.port, expected) }
+            withTimeout(10_000) { kotlinx.coroutines.selects.select { delegate.ready.onAwait { }; job.onAwait { } } }
+            job.cancelAndJoin()
+        }
+        assertThrows<ReceiverIdentityChangedException> { connect(ByteArray(32) { 9 }) }
+        assertTrue(store.saved.isEmpty())
+        connect(receiver.identity.publicKey)
+        receiver.identity = CryptoPrimitives.generateEd25519KeyPair()
+        connect(receiver.identity.publicKey)
+        assertArrayEquals(receiver.identity.publicKey, store.saved.values.single().ed25519PublicKey)
+    }
+
+    @Test
+    fun `a head unit that resets its connections ends the session normally`() = runBlocking {
+        val delegate = Delegate()
+        val running = async(Dispatchers.Default) { session(delegate).run("127.0.0.1", receiver.port) }
+        withTimeout(10_000) { delegate.ready.await() }
+        receiver.endSession(reset = true)
+        withTimeout(5_000) { running.await() }
+    }
+
+    @Test
+    fun `a new codec configuration replaces a full queue and asks for a keyframe`() = runBlocking {
+        val opcodes = LinkedBlockingQueue<Int>()
+        val gate = CompletableDeferred<Unit>()
+        val stalled = object : ByteStreamTransport {
+            override suspend fun read(buffer: ByteArray, offset: Int, length: Int): Int = awaitCancellation()
+            override suspend fun write(data: ByteArray, offset: Int, length: Int) { gate.await(); opcodes.add(data[4].toInt()) }
+            override suspend fun flush() = Unit
+            override fun close() = Unit
+        }
+        var requests = 0
+        val video = VideoStream(stalled, ByteArray(32), MediaClock()) { requests++ }
+        repeat(6) { video.submitFrame(startCode(0x65, it), true) }
+        video.submitConfig(byteArrayOf(0x67, 0x42, 0, 0x1E), byteArrayOf(0x68, 0x11))
+        assertEquals(1 to 6L, requests to video.droppedFrames)
+        video.submitFrame(startCode(0x41, 1), false)
+        video.submitFrame(startCode(0x65, 1), true)
+        val job = launch(Dispatchers.Default) { video.run() }
+        gate.complete(Unit)
+        assertEquals(listOf(1, 0), listOf(opcodes.next(), opcodes.next()))
+        job.cancelAndJoin()
+    }
+
+    @Test
+    fun `audio streams encrypt downlink, decrypt car microphone and exchange control commands`() = runBlocking {
+        val micFrame = byteArrayOf(0x71, 0x72, 0x73, 0x74, 0x75)
+        receiver.micPayloads = listOf(micFrame)
+        val delegate = Delegate()
+        val running = async(Dispatchers.Default) { session(delegate).run("127.0.0.1", receiver.port) }
+        val (info, control) = withTimeout(10_000) { delegate.controlReady.await() }
+
+        val mediaChoice = info.selectMediaStream()!!
+        val media = control.openAudioStream(
+            AudioStreamRequest(mediaChoice.type, mediaChoice.audioType, mediaChoice.format, audioLatencyMs = 1000)
+        )!!
+        media.downlink.submitFrame(byteArrayOf(0x21, 0x00, 0x49, 0x90.toByte()))
+        media.downlink.submitFrame(byteArrayOf(0x21, 0x00, 0x49, 0x91.toByte()))
+        val firstMedia = receiver.audio.next()
+        val secondMedia = receiver.audio.next()
+        assertEquals(CarPlayAudio.STREAM_MEDIA, firstMedia.first)
+        assertEquals(0, firstMedia.second.timestamp)
+        assertEquals(1024, secondMedia.second.timestamp)
+        assertArrayEquals(byteArrayOf(0x21, 0x00, 0x49, 0x90.toByte()), firstMedia.second.payload)
+
+        val micReceived = LinkedBlockingQueue<OpenedAudioPacket>()
+        val voiceChoice = info.selectVoiceStream(CarPlayAudio.TYPE_SPEECH)!!
+        val voice = control.openAudioStream(
+            AudioStreamRequest(voiceChoice.type, voiceChoice.audioType, voiceChoice.format, audioLatencyMs = 80, wantMicrophone = true),
+            onMicFrame = micReceived::add
+        )!!
+        voice.downlink.submitFrame(byteArrayOf(0xF8.toByte(), 0xFF.toByte(), 0xFE.toByte(), 0x01))
+        val voiceDown = receiver.audio.next()
+        assertEquals(CarPlayAudio.STREAM_MAIN, voiceDown.first)
+        assertArrayEquals(micFrame, micReceived.next().payload)
+
+        // CarPlaySession claims screen ownership via an initial modesChanged before onSessionReady.
+        assertEquals("modesChanged", receiver.commands.next().string("type"))
+
+        control.sendModesChanged(audioEntity = CarPlayAudio.ENTITY_CONTROLLER, audioPermanentEntity = CarPlayAudio.ENTITY_CONTROLLER, speechMode = CarPlayAudio.SPEECH_RECOGNIZING)
+        control.duckAudio(200, -12.0)
+        control.unduckAudio(200)
+        assertEquals("modesChanged", receiver.commands.next().string("type"))
+        assertEquals("duckAudio", receiver.commands.next().string("type"))
+        assertEquals("unduckAudio", receiver.commands.next().string("type"))
+
+        receiver.sendCommand(PlistValue.PDict(mapOf(
+            "type" to PlistValue.PString("requestSiri"),
+            "params" to PlistValue.PDict(mapOf("siriAction" to PlistValue.PInt(2)))
+        )))
+        assertEquals(CarPlayAudio.SIRI_BUTTON_DOWN, delegate.siri.next())
+
+        receiver.sendCommand(PlistValue.PDict(mapOf(
+            "type" to PlistValue.PString("changeModes"),
+            "params" to PlistValue.PDict(mapOf(
+                "resources" to PlistValue.PArray(listOf(PlistValue.PDict(mapOf(
+                    "resourceID" to PlistValue.PInt(2),
+                    "transferType" to PlistValue.PInt(1),
+                    "transferPriority" to PlistValue.PInt(500)
+                ))))
+            ))
+        )))
+        val change = delegate.modeChanges.next()
+        assertEquals(2 to 1, change.resources.single().resourceId to change.resources.single().transferType)
+
+        receiver.sendCommand(PlistValue.PDict(mapOf(
+            "type" to PlistValue.PString("requestUI"),
+            "params" to PlistValue.PDict(mapOf("url" to PlistValue.PString("maps:")))
+        )))
+        assertEquals("maps:", delegate.uiRequests.next())
+
+        control.closeAudioStream(voice)
+        control.closeAudioStream(media)
+        assertEquals(CarPlayAudio.STREAM_MAIN, receiver.tornDownStreams.next())
+        assertEquals(CarPlayAudio.STREAM_MEDIA, receiver.tornDownStreams.next())
+
+        receiver.endSession()
+        withTimeout(5_000) { running.await() }
+    }
+
+    @Test
+    fun `iAP2 over Wi-Fi tunnel authenticates over encrypted stream type 130`() = runBlocking {
+        receiver.acceptIap2Tunnel = true
+        val delegate = Delegate()
+        val running = async(Dispatchers.Default) { session(delegate).run("127.0.0.1", receiver.port) }
+        withTimeout(10_000) { delegate.controlReady.await() }
+
+        assertEquals(true, receiver.iap2TunnelAuthenticated.next())
+
+        receiver.endSession()
+        withTimeout(5_000) { running.await() }
+    }
+}
