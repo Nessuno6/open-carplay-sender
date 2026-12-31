@@ -14,8 +14,9 @@ import dev.carplaysender.protocol.api.DisplaySource
 import dev.carplaysender.protocol.api.ProtocolLogEntry
 import dev.carplaysender.protocol.api.SessionStage
 import dev.carplaysender.protocol.hid.HidInputEvent
-import dev.carplaysender.protocol.iap2.CarPlayEndpoint
+import dev.carplaysender.protocol.iap2.CarPlayStartInfo
 import dev.carplaysender.protocol.iap2.Iap2Bootstrap
+import dev.carplaysender.protocol.net.MdnsProbe
 import dev.carplaysender.protocol.session.CarPlayAudio
 import dev.carplaysender.protocol.session.CarPlaySession
 import dev.carplaysender.protocol.session.ModeChangeRequest
@@ -47,13 +48,18 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
+import java.net.ConnectException
 import java.net.InetAddress
+import java.net.SocketTimeoutException
 
 /** The head unit the user chose to connect to. */
 sealed interface Target {
@@ -160,30 +166,40 @@ class SenderController(private val context: Context, private val shizuku: Shizuk
         bootstrapAndSession(device.name ?: device.address, device.address, link)
     }
 
+    private data class EndpointCandidate(
+        val host: String,
+        val port: Int,
+        val source: String
+    )
+
     private suspend fun bootstrapAndSession(unitName: String, btAddress: String, link: ByteStreamTransport) {
         val network = CarNetwork(context, protocolLog)
         try {
             _stage.value = SessionStage.BluetoothIap2("Setting up with $unitName")
             val bootstrap = Iap2Bootstrap(link, protocolLog)
-            val endpoint = bootstrap.negotiate()
+            val initial = bootstrap.negotiateWifi()
             coroutineScope {
                 val service = launch {
-                    // The head unit may drop Bluetooth once Wi-Fi works; the session does not depend on it.
+                    // Keep the Bluetooth iAP2 link alive during Wi-Fi join so head units (BMW/Mini)
+                    // do not abort CarPlay and any late 0x4301 CarPlayStartSession is received.
                     try {
                         bootstrap.keepAlive()
                     } catch (e: IOException) {
                         protocolLog.info("IAP2", "Bluetooth link ended: ${e.message}")
                     }
                 }
-                _stage.value = SessionStage.WifiHandoff(endpoint.wifi.ssid)
-                network.connectToCarAp(endpoint.wifi)
-                session(
-                    network = network,
-                    host = chooseHost(endpoint, network),
-                    port = endpoint.port,
-                    expectedKey = endpoint.publicKey,
-                    vehicle = LastConnectedVehicle(LastConnectedVehicle.Kind.BLUETOOTH, unitName, btAddress)
-                )
+                // Wait briefly for an immediate 0x4301 WITHOUT cancelling the Bluetooth socket read.
+                val earlyStart = withTimeoutOrNull(EARLY_START_SESSION_MS) {
+                    bootstrap.startSession.filterNotNull().first()
+                }
+                val wifi = earlyStart?.mergeWifi(initial.wifi) ?: initial.wifi
+                if (wifi.ssid.isEmpty()) throw IOException("Head unit sent no Wi-Fi network name")
+
+                _stage.value = SessionStage.WifiHandoff(wifi.ssid)
+                network.connectToCarAp(wifi)
+
+                val vehicle = LastConnectedVehicle(LastConnectedVehicle.Kind.BLUETOOTH, unitName, btAddress)
+                connectOverCarWifi(network, bootstrap, vehicle)
                 service.cancel()
             }
         } finally {
@@ -194,11 +210,105 @@ class SenderController(private val context: Context, private val shizuku: Shizuk
         }
     }
 
-    private fun chooseHost(endpoint: CarPlayEndpoint, network: CarNetwork): String {
-        val offered = endpoint.hosts.filter { ':' !in it } // IPv4: link-local IPv6 would need an interface scope
-        return network.gatewayHost?.takeIf { offered.isEmpty() || it in offered }
-            ?: offered.firstOrNull()
-            ?: throw IOException("Head unit sent no usable address")
+    /**
+     * Resolves the head unit's AirPlay/CarPlay RTSP host & port over the already-joined Wi-Fi
+     * (via iAP2 `0x4301`, CarNetwork mDNS discovery, and gateway fallback ports) and retries
+     * transient `ECONNREFUSED` while the head unit finishes starting its RTSP server.
+     */
+    private suspend fun connectOverCarWifi(
+        network: CarNetwork,
+        bootstrap: Iap2Bootstrap,
+        vehicle: LastConnectedVehicle
+    ) {
+        var mdnsServices = if (bootstrap.startSession.value?.hosts?.isNotEmpty() == true) {
+            emptyList()
+        } else {
+            network.discoverServices(MDNS_INITIAL_MS)
+        }
+
+        var lastError: IOException? = null
+        val deadline = System.currentTimeMillis() + WIFI_CONNECT_WINDOW_MS
+        var round = 0
+        while (true) {
+            round++
+            val startInfo = bootstrap.startSession.value
+            val candidates = buildCandidates(startInfo, mdnsServices, network.gatewayHost)
+            if (candidates.isEmpty()) throw IOException("Head unit sent no usable address")
+
+            for (candidate in candidates) {
+                protocolLog.info("SESSION", "Connecting to ${candidate.host}:${candidate.port} (${candidate.source})")
+                try {
+                    session(
+                        network = network,
+                        host = candidate.host,
+                        port = candidate.port,
+                        expectedKey = startInfo?.publicKey,
+                        vehicle = vehicle
+                    )
+                    return
+                } catch (e: ConnectException) {
+                    lastError = e
+                    protocolLog.info("SESSION", "${candidate.host}:${candidate.port} refused (${e.message})")
+                } catch (e: SocketTimeoutException) {
+                    if (_stage.value !is SessionStage.WifiHandoff) throw e
+                    lastError = e
+                    protocolLog.info("SESSION", "${candidate.host}:${candidate.port} timed out")
+                }
+            }
+
+            val remaining = deadline - System.currentTimeMillis()
+            if (remaining <= 0L) {
+                throw lastError ?: IOException("Could not reach CarPlay service on the head unit's Wi-Fi")
+            }
+            if (mdnsServices.isEmpty() && bootstrap.startSession.value == null) {
+                mdnsServices = network.discoverServices(minOf(MDNS_RETRY_MS, remaining))
+            } else {
+                delay(minOf(WIFI_RETRY_DELAY_MS, remaining))
+            }
+        }
+    }
+
+    private fun buildCandidates(
+        startInfo: CarPlayStartInfo?,
+        mdnsServices: List<MdnsProbe.ResolvedService>,
+        gatewayHost: String?
+    ): List<EndpointCandidate> {
+        val out = mutableListOf<EndpointCandidate>()
+        val seen = mutableSetOf<String>()
+        fun add(host: String?, port: Int, source: String) {
+            val clean = host?.takeIf { it.isNotBlank() && ':' !in it } ?: return
+            if (port !in 1..65535) return
+            if (seen.add("$clean:$port")) out += EndpointCandidate(clean, port, source)
+        }
+
+        // 1. Authoritative iAP2 0x4301 CarPlayStartSession
+        if (startInfo != null) {
+            val offered = startInfo.hosts.filter { ':' !in it }
+            val preferred = gatewayHost?.takeIf { offered.isEmpty() || it in offered } ?: offered.firstOrNull()
+            add(preferred, startInfo.port, "iAP2 0x4301")
+            for (h in offered) add(h, startInfo.port, "iAP2 0x4301")
+        }
+
+        // 2. Discovered mDNS services (_airplay._tcp first, then _carplay-ctrl._tcp, then others)
+        val sortedMdns = mdnsServices.sortedBy { svc ->
+            val t = svc.serviceType.lowercase()
+            when {
+                "_airplay._tcp" in t -> 0
+                "_carplay" in t -> 1
+                else -> 2
+            }
+        }
+        for (svc in sortedMdns) {
+            add(svc.host, svc.port, "mDNS ${svc.serviceType}")
+        }
+
+        // 3. Gateway fallbacks (standard AirPlay/CarPlay RTSP ports)
+        if (gatewayHost != null) {
+            add(gatewayHost, 7000, "gateway default")
+            add(gatewayHost, 5000, "gateway alt 5000")
+            add(gatewayHost, 7001, "gateway alt 7001")
+        }
+        return out
     }
 
     private suspend fun resolve(host: String): String = withContext(Dispatchers.IO) {
@@ -366,5 +476,10 @@ class SenderController(private val context: Context, private val shizuku: Shizuk
         const val MAX_LOG = 400
         const val RETRY_MS = 2_000L
         const val CONNECTING_MS = 3_000L
+        const val EARLY_START_SESSION_MS = 1_500L
+        const val MDNS_INITIAL_MS = 3_500L
+        const val MDNS_RETRY_MS = 2_000L
+        const val WIFI_CONNECT_WINDOW_MS = 18_000L
+        const val WIFI_RETRY_DELAY_MS = 1_200L
     }
 }

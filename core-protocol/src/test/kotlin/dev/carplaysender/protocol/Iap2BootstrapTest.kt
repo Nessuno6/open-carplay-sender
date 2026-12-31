@@ -6,7 +6,11 @@ import dev.carplaysender.protocol.iap2.Iap2ControlMessage
 import dev.carplaysender.protocol.iap2.Iap2LinkPacket
 import dev.carplaysender.protocol.iap2.Iap2Param
 import dev.carplaysender.protocol.net.BlockingStreamTransport
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -208,6 +212,48 @@ class Iap2BootstrapTest {
             send(0x4301, Iap2Param(2, byteArrayOf(0, 0, 0x1B, 0x58)))
         }) { it.negotiate() }
         assertEquals("ENTRYNAV", endpoint.wifi.ssid)
+    }
+
+    @Test
+    fun `negotiateWifi keeps link open and receives late 0x4301 via keepAlive`() {
+        ServerSocket(0).use { server ->
+            var failure: Throwable? = null
+            val accessory = thread(isDaemon = true) {
+                try {
+                    server.accept().use { sock ->
+                        Accessory(sock).apply {
+                            open(window = 5, maxPacket = 2048)
+                            identifyAndAuthenticate()
+                            expect(0x5702)
+                            send(0x5703, text(1, "MINI03304 CarPlay"), text(2, "mini-pass"), Iap2Param(4, byteArrayOf(36)))
+                            expect(0x4300)
+                            // Simulate a head unit that sends 0x4301 after the phone begins Wi-Fi join.
+                            Thread.sleep(250)
+                            val wireless = Iap2ControlMessage.encodeParams(listOf(text(3, "172.16.222.49")))
+                            send(0x4301, Iap2Param(1, wireless), Iap2Param(2, byteArrayOf(0, 0, 0x13, 0x88.toByte())))
+                            Thread.sleep(200)
+                        }
+                    }
+                } catch (e: Throwable) { failure = e }
+            }
+            val socket = Socket("127.0.0.1", server.localPort)
+            try {
+                runBlocking {
+                    val bootstrap = Iap2Bootstrap(BlockingStreamTransport(socket)) { }
+                    val initial = bootstrap.negotiateWifi()
+                    assertEquals("MINI03304 CarPlay", initial.wifi.ssid)
+                    val keepAlive = launch { runCatching { bootstrap.keepAlive() } }
+                    val startInfo = withTimeout(2_000) { bootstrap.startSession.filterNotNull().first() }
+                    assertEquals(listOf("172.16.222.49"), startInfo.hosts)
+                    assertEquals(5000, startInfo.port)
+                    keepAlive.cancel()
+                }
+            } finally {
+                accessory.join(3000)
+                socket.close()
+                failure?.let { throw AssertionError("accessory script failed", it) }
+            }
+        }
     }
 
     @Test

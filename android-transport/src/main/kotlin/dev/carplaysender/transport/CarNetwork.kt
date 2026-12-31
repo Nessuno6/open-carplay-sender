@@ -8,30 +8,44 @@ import android.net.MacAddress
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.net.nsd.DiscoveryRequest
+import android.net.nsd.NsdManager
+import android.net.nsd.NsdServiceInfo
+import android.net.wifi.WifiManager
 import android.net.wifi.WifiNetworkSpecifier
 import android.net.wifi.p2p.WifiP2pConfig
 import android.net.wifi.p2p.WifiP2pGroup
 import android.net.wifi.p2p.WifiP2pInfo
 import android.net.wifi.p2p.WifiP2pManager
+import android.os.Build
 import dev.carplaysender.protocol.api.ByteStreamTransport
 import dev.carplaysender.protocol.api.DatagramTransport
 import dev.carplaysender.protocol.api.NetworkBinder
 import dev.carplaysender.protocol.api.WifiCredentials
 import dev.carplaysender.protocol.net.BlockingStreamTransport
+import dev.carplaysender.protocol.net.MdnsProbe
 import dev.carplaysender.protocol.net.UdpTransport
 import dev.carplaysender.protocol.net.blockingIo
 import dev.carplaysender.protocol.session.ProtocolLog
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
+import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.net.Socket
+import java.net.SocketTimeoutException
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.Executors
 import kotlin.coroutines.resume
 
 /**
@@ -67,7 +81,210 @@ class CarNetwork(private val context: Context, private val log: ProtocolLog) : N
         } else {
             requestAccessPoint(credentials)
         }
-        log.info("WIFI", "Joined the head unit's network")
+        log.info("WIFI", "Joined ${credentials.ssid} (gateway ${gatewayHost ?: "unknown"})")
+    }
+
+    /**
+     * Discovers AirPlay / CarPlay services on the joined head-unit Wi-Fi network using both
+     * direct UDP mDNS queries bound to this network (unicast to gateway + multicast 224.0.0.251)
+     * and Android 14+ network-scoped [NsdManager] discovery.
+     */
+    suspend fun discoverServices(timeoutMs: Long = MDNS_TIMEOUT_MS): List<MdnsProbe.ResolvedService> =
+        withContext(Dispatchers.IO) {
+            val found = CopyOnWriteArrayList<MdnsProbe.ResolvedService>()
+            val firstCarPlay = CompletableDeferred<Unit>()
+            val seenKeys = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+            fun record(service: MdnsProbe.ResolvedService, via: String) {
+                val key = "${service.serviceType.lowercase()}|${service.host}:${service.port}"
+                if (seenKeys.add(key)) {
+                    found += service
+                    val txtHint = service.txt.entries.take(3).joinToString(",") { "${it.key}=${it.value}" }
+                    val suffix = if (txtHint.isNotEmpty()) " [$txtHint]" else ""
+                    log.rx("MDNS", "$via: ${service.serviceType} '${service.instanceName}' -> ${service.host}:${service.port}$suffix")
+                    val lower = service.serviceType.lowercase()
+                    if ("_airplay._tcp" in lower || "_carplay" in lower) {
+                        firstCarPlay.complete(Unit)
+                    }
+                }
+            }
+
+            val multicastLock = runCatching {
+                context.getSystemService(WifiManager::class.java)
+                    ?.createMulticastLock("CarPlayMdns")
+                    ?.apply {
+                        setReferenceCounted(false)
+                        acquire()
+                    }
+            }.getOrNull()
+
+            try {
+                log.info("MDNS", "Probing ${gatewayHost ?: "network"} for AirPlay / CarPlay services")
+                withTimeoutOrNull(timeoutMs) {
+                    coroutineScope {
+                        val udpJob = launch { probeUdpMdns(timeoutMs, ::record) }
+                        val nsdJob = launch {
+                            val net = network
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && net != null) {
+                                probeNsdOnNetwork(net, ::record)
+                            }
+                        }
+                        // Wait for first CarPlay/AirPlay hit, then give 450 ms for companion records.
+                        firstCarPlay.await()
+                        delay(450)
+                        udpJob.cancel()
+                        nsdJob.cancel()
+                    }
+                }
+            } finally {
+                runCatching { multicastLock?.takeIf { it.isHeld }?.release() }
+            }
+
+            if (found.isEmpty()) {
+                log.info("MDNS", "No mDNS services answered within ${timeoutMs}ms")
+            }
+            found.toList()
+        }
+
+    private suspend fun probeUdpMdns(
+        timeoutMs: Long,
+        onService: (MdnsProbe.ResolvedService, String) -> Unit
+    ) {
+        val socket = DatagramSocket(InetSocketAddress(groupAddress, 0))
+        try {
+            network?.bindSocket(socket)
+            socket.soTimeout = 350
+
+            val targets = buildList {
+                gatewayHost?.let { gw ->
+                    runCatching { InetAddress.getByName(gw) }.getOrNull()?.let { add(it) }
+                }
+                runCatching { InetAddress.getByName(MdnsProbe.MDNS_MULTICAST_HOST) }.getOrNull()?.let { add(it) }
+            }
+
+            fun sendQuery(payload: ByteArray) {
+                for (addr in targets) {
+                    runCatching { socket.send(DatagramPacket(payload, payload.size, addr, MdnsProbe.MDNS_PORT)) }
+                }
+            }
+
+            val ptrQu = MdnsProbe.encodePtrQuery(MdnsProbe.CARPLAY_SERVICE_TYPES, unicastResponse = true)
+            val ptrQm = MdnsProbe.encodePtrQuery(MdnsProbe.CARPLAY_SERVICE_TYPES, unicastResponse = false)
+            sendQuery(ptrQu)
+            sendQuery(ptrQm)
+
+            val aggregator = MdnsProbe.Aggregator()
+            val queriedInstances = mutableSetOf<String>()
+            val queriedHosts = mutableSetOf<String>()
+            val queriedExtraTypes = mutableSetOf<String>()
+            val buffer = ByteArray(4096)
+            val deadline = System.currentTimeMillis() + timeoutMs
+            var lastResend = System.currentTimeMillis()
+
+            while (System.currentTimeMillis() < deadline) {
+                val packet = DatagramPacket(buffer, buffer.size)
+                try {
+                    socket.receive(packet)
+                    val parsed = MdnsProbe.decodePacket(packet.data, packet.length)
+                    val senderIp = packet.address?.hostAddress
+                    val needSrv = aggregator.add(parsed)
+                    for (inst in needSrv) {
+                        if (queriedInstances.add(inst.lowercase())) {
+                            sendQuery(MdnsProbe.encodeInstanceQuery(inst, unicastResponse = true))
+                        }
+                    }
+                    for (extraType in aggregator.discoveredServiceTypes()) {
+                        val lower = extraType.lowercase()
+                        if (queriedExtraTypes.add(lower) && ("airplay" in lower || "carplay" in lower || "raop" in lower)) {
+                            sendQuery(MdnsProbe.encodePtrQuery(listOf(extraType), unicastResponse = true))
+                        }
+                    }
+                    for (hostFqdn in aggregator.unresolvedHosts()) {
+                        if (queriedHosts.add(hostFqdn.lowercase())) {
+                            sendQuery(MdnsProbe.encodeHostQuery(hostFqdn, unicastResponse = true))
+                        }
+                    }
+                    for (svc in aggregator.resolvedServices(fallbackHost = senderIp ?: gatewayHost)) {
+                        onService(svc, "UDP")
+                    }
+                } catch (_: SocketTimeoutException) {
+                    val now = System.currentTimeMillis()
+                    if (now - lastResend >= 1_200L) {
+                        sendQuery(ptrQu)
+                        lastResend = now
+                    }
+                } catch (_: IOException) {
+                    break
+                }
+            }
+        } finally {
+            runCatching { socket.close() }
+        }
+    }
+
+    @SuppressLint("NewApi")
+    private suspend fun probeNsdOnNetwork(
+        net: Network,
+        onService: (MdnsProbe.ResolvedService, String) -> Unit
+    ) {
+        val nsd = context.getSystemService(NsdManager::class.java) ?: return
+        val executor = Executors.newSingleThreadExecutor()
+        val discoveryListeners = mutableListOf<NsdManager.DiscoveryListener>()
+        val infoCallbacks = mutableListOf<NsdManager.ServiceInfoCallback>()
+        try {
+            suspendCancellableCoroutine<Unit> { cont ->
+                val types = listOf("_airplay._tcp", "_carplay-ctrl._tcp")
+                for (type in types) {
+                    val listener = object : NsdManager.DiscoveryListener {
+                        override fun onDiscoveryStarted(regType: String) = Unit
+                        override fun onDiscoveryStopped(serviceType: String) = Unit
+                        override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) = Unit
+                        override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) = Unit
+                        override fun onServiceLost(serviceInfo: NsdServiceInfo) = Unit
+                        override fun onServiceFound(serviceInfo: NsdServiceInfo) {
+                            val cb = object : NsdManager.ServiceInfoCallback {
+                                override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) = Unit
+                                override fun onServiceLost() = Unit
+                                override fun onServiceInfoCallbackUnregistered() = Unit
+                                override fun onServiceUpdated(info: NsdServiceInfo) {
+                                    val host = info.hostAddresses
+                                        .firstOrNull { it is Inet4Address }?.hostAddress
+                                        ?: info.hostAddresses.firstOrNull()?.hostAddress
+                                        ?: gatewayHost
+                                        ?: return
+                                    if (info.port !in 1..65535) return
+                                    val attrs = info.attributes.mapValues { (_, v) -> v?.decodeToString().orEmpty() }
+                                    onService(
+                                        MdnsProbe.ResolvedService(
+                                            serviceType = "$type.local",
+                                            instanceName = info.serviceName,
+                                            host = host,
+                                            port = info.port,
+                                            txt = attrs
+                                        ),
+                                        "NSD"
+                                    )
+                                }
+                            }
+                            infoCallbacks += cb
+                            runCatching { nsd.registerServiceInfoCallback(serviceInfo, executor, cb) }
+                        }
+                    }
+                    discoveryListeners += listener
+                    val req = DiscoveryRequest.Builder(type).setNetwork(net).build()
+                    runCatching { nsd.discoverServices(req, executor, listener) }
+                }
+                cont.invokeOnCancellation {
+                    infoCallbacks.forEach { runCatching { nsd.unregisterServiceInfoCallback(it) } }
+                    discoveryListeners.forEach { runCatching { nsd.stopServiceDiscovery(it) } }
+                    executor.shutdownNow()
+                }
+            }
+        } finally {
+            infoCallbacks.forEach { runCatching { nsd.unregisterServiceInfoCallback(it) } }
+            discoveryListeners.forEach { runCatching { nsd.stopServiceDiscovery(it) } }
+            executor.shutdownNow()
+        }
     }
 
     @SuppressLint("MissingPermission")
@@ -249,5 +466,6 @@ class CarNetwork(private val context: Context, private val log: ProtocolLog) : N
         const val ADDRESS_TIMEOUT_MS = 10_000L
         const val PROMPT_TIMEOUT_MS = 60_000
         const val CONNECT_TIMEOUT_MS = 10_000
+        const val MDNS_TIMEOUT_MS = 3_500L
     }
 }
