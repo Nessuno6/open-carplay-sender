@@ -226,6 +226,7 @@ class CarNetwork(private val context: Context, private val log: ProtocolLog) : N
             var lastResend = System.currentTimeMillis()
 
             val localIpStr = localCarIpv4()?.hostAddress
+            val loggedSummaries = mutableSetOf<String>()
             while (kotlin.coroutines.coroutineContext.isActive && System.currentTimeMillis() < deadline) {
                 val packet = DatagramPacket(buffer, buffer.size)
                 try {
@@ -234,6 +235,8 @@ class CarNetwork(private val context: Context, private val log: ProtocolLog) : N
                     if (localIpStr != null && senderIp == localIpStr) continue
                     rxPackets++
                     val parsed = MdnsProbe.decodePacket(packet.data, packet.length)
+                    val summary = "UDP $senderIp: ${parsed.summarize()}"
+                    if (loggedSummaries.add(summary)) log.rx("MDNS", summary)
                     val needSrv = aggregator.add(parsed)
                     for (inst in needSrv) {
                         if (queriedInstances.add(inst.lowercase())) {
@@ -315,6 +318,7 @@ class CarNetwork(private val context: Context, private val log: ProtocolLog) : N
             val buffer = ByteArray(4096)
             val deadline = System.currentTimeMillis() + timeoutMs
             val localIpStr = localIp?.hostAddress
+            val loggedSummaries = mutableSetOf<String>()
             while (kotlin.coroutines.coroutineContext.isActive && System.currentTimeMillis() < deadline) {
                 val packet = DatagramPacket(buffer, buffer.size)
                 try {
@@ -323,6 +327,8 @@ class CarNetwork(private val context: Context, private val log: ProtocolLog) : N
                     if (localIpStr != null && senderIp == localIpStr) continue
                     rxPackets++
                     val parsed = MdnsProbe.decodePacket(packet.data, packet.length)
+                    val summary = "MCAST $senderIp: ${parsed.summarize()}"
+                    if (loggedSummaries.add(summary)) log.rx("MDNS", summary)
                     if (!parsed.isResponse) continue
                     val needSrv = aggregator.add(parsed)
                     for (inst in needSrv) {

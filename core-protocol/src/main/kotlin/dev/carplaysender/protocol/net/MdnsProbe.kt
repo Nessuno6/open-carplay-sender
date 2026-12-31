@@ -28,6 +28,7 @@ object MdnsProbe {
         "_services._dns-sd._udp.local"
     )
 
+    data class Question(val name: String, val type: Int)
     data class SrvRecord(val name: String, val target: String, val port: Int)
     data class PtrRecord(val name: String, val target: String)
     data class TxtRecord(val name: String, val attributes: Map<String, String>)
@@ -35,11 +36,44 @@ object MdnsProbe {
 
     data class ParsedPacket(
         val isResponse: Boolean,
+        val questions: List<Question>,
         val ptrs: List<PtrRecord>,
         val srvs: List<SrvRecord>,
         val txts: List<TxtRecord>,
         val addresses: List<AddressRecord>
-    )
+    ) {
+        fun summarize(): String {
+            val parts = mutableListOf<String>()
+            if (questions.isNotEmpty()) {
+                parts += "Q=" + questions.joinToString(",") { "${it.name}(${typeLabel(it.type)})" }
+            }
+            if (ptrs.isNotEmpty()) {
+                parts += "PTR=" + ptrs.joinToString(",") { "${it.name}->${it.target}" }
+            }
+            if (srvs.isNotEmpty()) {
+                parts += "SRV=" + srvs.joinToString(",") { "${it.name}->${it.target}:${it.port}" }
+            }
+            if (addresses.isNotEmpty()) {
+                parts += "ADDR=" + addresses.joinToString(",") { "${it.name}=${it.address}" }
+            }
+            if (txts.isNotEmpty()) {
+                parts += "TXT=" + txts.joinToString(",") { t ->
+                    "${t.name}[${t.attributes.entries.take(4).joinToString(";") { "${it.key}=${it.value}" }}]"
+                }
+            }
+            return (if (isResponse) "R" else "Q") + " " + parts.joinToString(" | ").ifEmpty { "(empty)" }
+        }
+
+        private fun typeLabel(t: Int): String = when (t) {
+            TYPE_A -> "A"
+            TYPE_PTR -> "PTR"
+            TYPE_TXT -> "TXT"
+            TYPE_AAAA -> "AAAA"
+            TYPE_SRV -> "SRV"
+            TYPE_ANY -> "ANY"
+            else -> t.toString()
+        }
+    }
 
     data class ResolvedService(
         val serviceType: String,
@@ -82,7 +116,7 @@ object MdnsProbe {
     /** Decodes a DNS/mDNS packet safely, tolerating truncated or unknown resource records. */
     fun decodePacket(data: ByteArray, length: Int = data.size): ParsedPacket {
         val limit = minOf(length, data.size)
-        if (limit < 12) return ParsedPacket(false, emptyList(), emptyList(), emptyList(), emptyList())
+        if (limit < 12) return ParsedPacket(false, emptyList(), emptyList(), emptyList(), emptyList(), emptyList())
 
         val flags = readU16(data, 2)
         val isResponse = (flags and 0x8000) != 0
@@ -91,11 +125,15 @@ object MdnsProbe {
         val nsCount = readU16(data, 8)
         val arCount = readU16(data, 10)
 
+        val questions = mutableListOf<Question>()
         var pos = 12
         repeat(qdCount) {
-            val (_, next) = readDnsName(data, limit, pos) ?: return ParsedPacket(isResponse, emptyList(), emptyList(), emptyList(), emptyList())
+            val (qName, next) = readDnsName(data, limit, pos)
+                ?: return ParsedPacket(isResponse, questions, emptyList(), emptyList(), emptyList(), emptyList())
+            if (next + 4 > limit) return ParsedPacket(isResponse, questions, emptyList(), emptyList(), emptyList(), emptyList())
+            val qType = readU16(data, next)
+            questions += Question(qName, qType)
             pos = next + 4
-            if (pos > limit) return ParsedPacket(isResponse, emptyList(), emptyList(), emptyList(), emptyList())
         }
 
         val ptrs = mutableListOf<PtrRecord>()
@@ -154,7 +192,7 @@ object MdnsProbe {
             pos = rdataEnd
         }
 
-        return ParsedPacket(isResponse, ptrs, srvs, txts, addresses)
+        return ParsedPacket(isResponse, questions, ptrs, srvs, txts, addresses)
     }
 
     /** Accumulates mDNS records across packets and resolves complete services. */

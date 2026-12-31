@@ -73,9 +73,13 @@ class Iap2Bootstrap(
         send(Iap2Constants.MSG_START_IDENTIFICATION)
         val ident = await(Iap2Constants.MSG_IDENTIFICATION_INFO)
         val name = ident.param(0)?.asUtf8String() ?: "CarPlay accessory"
-        val identSummary = ident.params.joinToString(",") { "${it.id}(${it.data.size}B)" }
+        fun hexMsgIds(paramId: Int): String = ident.param(paramId)?.data?.let { d ->
+            (0 until d.size - 1 step 2).joinToString(",") { i ->
+                "0x%04X".format(((d[i].toInt() and 0xFF) shl 8) or (d[i + 1].toInt() and 0xFF))
+            }
+        } ?: "none"
         send(Iap2Constants.MSG_IDENTIFICATION_ACCEPTED)
-        log.info("IAP2", "Identified $name [params: $identSummary]")
+        log.info("IAP2", "Identified $name [sentByAcc=${hexMsgIds(6)} | rxFromDev=${hexMsgIds(7)}]")
 
         send(Iap2Constants.MSG_REQUEST_AUTH_CERT)
         val certificate = await(Iap2Constants.MSG_AUTH_CERT).param(0)?.data ?: ByteArray(0)
