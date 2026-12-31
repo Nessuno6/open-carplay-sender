@@ -8,7 +8,6 @@ import android.net.MacAddress
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
-import android.net.nsd.DiscoveryRequest
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
@@ -27,10 +26,12 @@ import dev.carplaysender.protocol.net.MdnsProbe
 import dev.carplaysender.protocol.net.UdpTransport
 import dev.carplaysender.protocol.net.blockingIo
 import dev.carplaysender.protocol.session.ProtocolLog
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -150,9 +151,15 @@ class CarNetwork(private val context: Context, private val log: ProtocolLog) : N
         timeoutMs: Long,
         onService: (MdnsProbe.ResolvedService, String) -> Unit
     ) {
-        val socket = DatagramSocket(InetSocketAddress(groupAddress, 0))
+        val socket = try {
+            DatagramSocket(InetSocketAddress(groupAddress, 0))
+        } catch (t: Throwable) {
+            log.info("MDNS", "UDP probe socket failed: ${t.javaClass.simpleName}: ${t.message}")
+            return
+        }
+        var rxPackets = 0
         try {
-            network?.bindSocket(socket)
+            runCatching { network?.bindSocket(socket) }
             socket.soTimeout = 350
 
             val targets = buildList {
@@ -181,10 +188,11 @@ class CarNetwork(private val context: Context, private val log: ProtocolLog) : N
             val deadline = System.currentTimeMillis() + timeoutMs
             var lastResend = System.currentTimeMillis()
 
-            while (System.currentTimeMillis() < deadline) {
+            while (kotlin.coroutines.coroutineContext.isActive && System.currentTimeMillis() < deadline) {
                 val packet = DatagramPacket(buffer, buffer.size)
                 try {
                     socket.receive(packet)
+                    rxPackets++
                     val parsed = MdnsProbe.decodePacket(packet.data, packet.length)
                     val senderIp = packet.address?.hostAddress
                     val needSrv = aggregator.add(parsed)
@@ -213,10 +221,19 @@ class CarNetwork(private val context: Context, private val log: ProtocolLog) : N
                         sendQuery(ptrQu)
                         lastResend = now
                     }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (_: IOException) {
                     break
                 }
             }
+            if (rxPackets > 0 && aggregator.resolvedServices(fallbackHost = gatewayHost).isEmpty()) {
+                log.info("MDNS", "UDP received $rxPackets packets, service types: ${aggregator.discoveredServiceTypes()}")
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            log.info("MDNS", "UDP probe error: ${t.javaClass.simpleName}: ${t.message}")
         } finally {
             runCatching { socket.close() }
         }
@@ -229,8 +246,8 @@ class CarNetwork(private val context: Context, private val log: ProtocolLog) : N
     ) {
         val nsd = context.getSystemService(NsdManager::class.java) ?: return
         val executor = Executors.newSingleThreadExecutor()
-        val discoveryListeners = mutableListOf<NsdManager.DiscoveryListener>()
-        val infoCallbacks = mutableListOf<NsdManager.ServiceInfoCallback>()
+        val discoveryListeners = CopyOnWriteArrayList<NsdManager.DiscoveryListener>()
+        val infoCallbacks = CopyOnWriteArrayList<NsdManager.ServiceInfoCallback>()
         try {
             suspendCancellableCoroutine<Unit> { cont ->
                 val types = listOf("_airplay._tcp", "_carplay-ctrl._tcp")
@@ -271,8 +288,12 @@ class CarNetwork(private val context: Context, private val log: ProtocolLog) : N
                         }
                     }
                     discoveryListeners += listener
-                    val req = DiscoveryRequest.Builder(type).setNetwork(net).build()
-                    runCatching { nsd.discoverServices(req, executor, listener) }
+                    // Use the API 33+ Network-scoped overload (avoids DiscoveryRequest extension checks).
+                    runCatching {
+                        nsd.discoverServices(type, NsdManager.PROTOCOL_DNS_SD, net, executor, listener)
+                    }.onFailure { t ->
+                        log.info("MDNS", "NSD $type unavailable: ${t.javaClass.simpleName}: ${t.message}")
+                    }
                 }
                 cont.invokeOnCancellation {
                     infoCallbacks.forEach { runCatching { nsd.unregisterServiceInfoCallback(it) } }
@@ -280,6 +301,10 @@ class CarNetwork(private val context: Context, private val log: ProtocolLog) : N
                     executor.shutdownNow()
                 }
             }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            log.info("MDNS", "NSD probe error: ${t.javaClass.simpleName}: ${t.message}")
         } finally {
             infoCallbacks.forEach { runCatching { nsd.unregisterServiceInfoCallback(it) } }
             discoveryListeners.forEach { runCatching { nsd.stopServiceDiscovery(it) } }
