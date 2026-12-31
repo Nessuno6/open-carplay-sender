@@ -29,6 +29,7 @@ import dev.carplaysender.protocol.session.ProtocolLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -42,11 +43,12 @@ import java.net.DatagramSocket
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.MulticastSocket
 import java.net.NetworkInterface
 import java.net.Socket
 import java.net.SocketTimeoutException
 import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.Executors
+import java.util.concurrent.Executor
 import kotlin.coroutines.resume
 
 /**
@@ -124,6 +126,7 @@ class CarNetwork(private val context: Context, private val log: ProtocolLog) : N
                 withTimeoutOrNull(timeoutMs) {
                     coroutineScope {
                         val udpJob = launch { probeUdpMdns(timeoutMs, ::record) }
+                        val mcastJob = launch { probeMulticastMdns(timeoutMs, ::record) }
                         val nsdJob = launch {
                             val net = network
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && net != null) {
@@ -134,6 +137,7 @@ class CarNetwork(private val context: Context, private val log: ProtocolLog) : N
                         firstCarPlay.await()
                         delay(450)
                         udpJob.cancel()
+                        mcastJob.cancel()
                         nsdJob.cancel()
                     }
                 }
@@ -239,13 +243,106 @@ class CarNetwork(private val context: Context, private val log: ProtocolLog) : N
         }
     }
 
+    /** Listens on 224.0.0.251:5353 on the car Wi-Fi interface for multicast-only mDNS replies. */
+    private suspend fun probeMulticastMdns(
+        timeoutMs: Long,
+        onService: (MdnsProbe.ResolvedService, String) -> Unit
+    ) {
+        val localIp = localCarIpv4()
+        val nif = localIp?.let { runCatching { NetworkInterface.getByInetAddress(it) }.getOrNull() }
+        val socket = try {
+            MulticastSocket(null).apply {
+                reuseAddress = true
+                bind(InetSocketAddress(MdnsProbe.MDNS_PORT))
+                runCatching { network?.bindSocket(this) }
+                val group = InetSocketAddress(InetAddress.getByName(MdnsProbe.MDNS_MULTICAST_HOST), MdnsProbe.MDNS_PORT)
+                if (nif != null) {
+                    runCatching { networkInterface = nif }
+                    joinGroup(group, nif)
+                } else {
+                    @Suppress("DEPRECATION")
+                    joinGroup(InetAddress.getByName(MdnsProbe.MDNS_MULTICAST_HOST))
+                }
+                soTimeout = 350
+            }
+        } catch (t: Throwable) {
+            log.info("MDNS", "Multicast 5353 listener unavailable: ${t.javaClass.simpleName}: ${t.message}")
+            return
+        }
+        var rxPackets = 0
+        try {
+            val mcastAddr = InetAddress.getByName(MdnsProbe.MDNS_MULTICAST_HOST)
+            val ptrQm = MdnsProbe.encodePtrQuery(MdnsProbe.CARPLAY_SERVICE_TYPES, unicastResponse = false)
+            runCatching { socket.send(DatagramPacket(ptrQm, ptrQm.size, mcastAddr, MdnsProbe.MDNS_PORT)) }
+
+            val aggregator = MdnsProbe.Aggregator()
+            val queriedInstances = mutableSetOf<String>()
+            val buffer = ByteArray(4096)
+            val deadline = System.currentTimeMillis() + timeoutMs
+            while (kotlin.coroutines.coroutineContext.isActive && System.currentTimeMillis() < deadline) {
+                val packet = DatagramPacket(buffer, buffer.size)
+                try {
+                    socket.receive(packet)
+                    rxPackets++
+                    val parsed = MdnsProbe.decodePacket(packet.data, packet.length)
+                    if (!parsed.isResponse) continue
+                    val senderIp = packet.address?.hostAddress
+                    val needSrv = aggregator.add(parsed)
+                    for (inst in needSrv) {
+                        if (queriedInstances.add(inst.lowercase())) {
+                            val q = MdnsProbe.encodeInstanceQuery(inst, unicastResponse = false)
+                            runCatching { socket.send(DatagramPacket(q, q.size, mcastAddr, MdnsProbe.MDNS_PORT)) }
+                        }
+                    }
+                    for (svc in aggregator.resolvedServices(fallbackHost = senderIp ?: gatewayHost)) {
+                        onService(svc, "MCAST")
+                    }
+                } catch (_: SocketTimeoutException) {
+                    // keep looping until deadline
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: IOException) {
+                    break
+                }
+            }
+            if (rxPackets > 0 && aggregator.resolvedServices(fallbackHost = gatewayHost).isEmpty()) {
+                log.info("MDNS", "Multicast received $rxPackets packets, types=${aggregator.discoveredServiceTypes()}")
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            log.info("MDNS", "Multicast probe error: ${t.javaClass.simpleName}: ${t.message}")
+        } finally {
+            runCatching { socket.close() }
+        }
+    }
+
+    private fun localCarIpv4(): Inet4Address? {
+        val net = network
+        if (net != null) {
+            val fromProps = connectivity.getLinkProperties(net)?.linkAddresses
+                ?.mapNotNull { it.address as? Inet4Address }
+                ?.firstOrNull { !it.isLoopbackAddress }
+            if (fromProps != null) return fromProps
+        }
+        return (groupAddress as? Inet4Address)
+            ?: gatewayHost?.let { gw -> runCatching { InetAddress.getByName(gw) }.getOrNull() }
+                ?.let { localAddressNextTo(it) as? Inet4Address }
+    }
+
     @SuppressLint("NewApi")
     private suspend fun probeNsdOnNetwork(
         net: Network,
         onService: (MdnsProbe.ResolvedService, String) -> Unit
     ) {
         val nsd = context.getSystemService(NsdManager::class.java) ?: return
-        val executor = Executors.newSingleThreadExecutor()
+        // Use a non-terminating executor: NsdManager's ConnectivityThread delivers late
+        // onDiscoveryStopped callbacks after stopServiceDiscovery(), which throws
+        // RejectedExecutionException if backed by a shut-down private ThreadPoolExecutor.
+        val ioExecutor = Dispatchers.IO.asExecutor()
+        val safeExecutor = Executor { command ->
+            runCatching { ioExecutor.execute(command) }
+        }
         val discoveryListeners = CopyOnWriteArrayList<NsdManager.DiscoveryListener>()
         val infoCallbacks = CopyOnWriteArrayList<NsdManager.ServiceInfoCallback>()
         try {
@@ -255,10 +352,13 @@ class CarNetwork(private val context: Context, private val log: ProtocolLog) : N
                     val listener = object : NsdManager.DiscoveryListener {
                         override fun onDiscoveryStarted(regType: String) = Unit
                         override fun onDiscoveryStopped(serviceType: String) = Unit
-                        override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) = Unit
+                        override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
+                            log.info("MDNS", "NSD start failed for $serviceType (code $errorCode)")
+                        }
                         override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) = Unit
                         override fun onServiceLost(serviceInfo: NsdServiceInfo) = Unit
                         override fun onServiceFound(serviceInfo: NsdServiceInfo) {
+                            log.rx("MDNS", "NSD found ${serviceInfo.serviceType} '${serviceInfo.serviceName}'")
                             val cb = object : NsdManager.ServiceInfoCallback {
                                 override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) = Unit
                                 override fun onServiceLost() = Unit
@@ -284,13 +384,12 @@ class CarNetwork(private val context: Context, private val log: ProtocolLog) : N
                                 }
                             }
                             infoCallbacks += cb
-                            runCatching { nsd.registerServiceInfoCallback(serviceInfo, executor, cb) }
+                            runCatching { nsd.registerServiceInfoCallback(serviceInfo, safeExecutor, cb) }
                         }
                     }
                     discoveryListeners += listener
-                    // Use the API 33+ Network-scoped overload (avoids DiscoveryRequest extension checks).
                     runCatching {
-                        nsd.discoverServices(type, NsdManager.PROTOCOL_DNS_SD, net, executor, listener)
+                        nsd.discoverServices(type, NsdManager.PROTOCOL_DNS_SD, net, safeExecutor, listener)
                     }.onFailure { t ->
                         log.info("MDNS", "NSD $type unavailable: ${t.javaClass.simpleName}: ${t.message}")
                     }
@@ -298,7 +397,6 @@ class CarNetwork(private val context: Context, private val log: ProtocolLog) : N
                 cont.invokeOnCancellation {
                     infoCallbacks.forEach { runCatching { nsd.unregisterServiceInfoCallback(it) } }
                     discoveryListeners.forEach { runCatching { nsd.stopServiceDiscovery(it) } }
-                    executor.shutdownNow()
                 }
             }
         } catch (e: CancellationException) {
@@ -308,7 +406,6 @@ class CarNetwork(private val context: Context, private val log: ProtocolLog) : N
         } finally {
             infoCallbacks.forEach { runCatching { nsd.unregisterServiceInfoCallback(it) } }
             discoveryListeners.forEach { runCatching { nsd.stopServiceDiscovery(it) } }
-            executor.shutdownNow()
         }
     }
 
