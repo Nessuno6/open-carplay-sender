@@ -84,8 +84,37 @@ class CarNetwork(private val context: Context, private val log: ProtocolLog) : N
         } else {
             requestAccessPoint(credentials)
         }
-        log.info("WIFI", "Joined ${credentials.ssid} (gateway ${gatewayHost ?: "unknown"})")
+        log.info("WIFI", "Joined ${credentials.ssid} (local ${localCarIpv4()?.hostAddress ?: "?"}, gateway ${gatewayHost ?: "unknown"})")
     }
+
+    /** This phone's IPv4 address on the joined head-unit Wi-Fi network, if known. */
+    fun localHost(): String? = localCarIpv4()?.hostAddress
+
+    /**
+     * Quick parallel probe of candidate TCP ports on [host] when mDNS and default ports did not
+     * answer, to discover non-standard CarPlay/AirPlay ports on OEM head units.
+     */
+    suspend fun probeOpenTcpPorts(host: String, ports: List<Int>, timeoutMs: Int = 500): List<Int> =
+        withContext(Dispatchers.IO) {
+            val open = CopyOnWriteArrayList<Int>()
+            coroutineScope {
+                for (port in ports) {
+                    launch {
+                        val sock = network?.socketFactory?.createSocket() ?: Socket()
+                        try {
+                            groupAddress?.let { sock.bind(InetSocketAddress(it, 0)) }
+                            sock.connect(InetSocketAddress(host, port), timeoutMs)
+                            open += port
+                        } catch (_: Throwable) {
+                            // refused or timed out
+                        } finally {
+                            runCatching { sock.close() }
+                        }
+                    }
+                }
+            }
+            open.sorted()
+        }
 
     /**
      * Discovers AirPlay / CarPlay services on the joined head-unit Wi-Fi network using both
@@ -98,7 +127,11 @@ class CarNetwork(private val context: Context, private val log: ProtocolLog) : N
             val firstCarPlay = CompletableDeferred<Unit>()
             val seenKeys = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
+            val localIp = localCarIpv4()?.hostAddress
+
             fun record(service: MdnsProbe.ResolvedService, via: String) {
+                // Ignore services advertised by this phone itself (e.g. _adb._tcp, _notifsync._tcp).
+                if (localIp != null && service.host == localIp) return
                 val key = "${service.serviceType.lowercase()}|${service.host}:${service.port}"
                 if (seenKeys.add(key)) {
                     found += service
@@ -192,13 +225,15 @@ class CarNetwork(private val context: Context, private val log: ProtocolLog) : N
             val deadline = System.currentTimeMillis() + timeoutMs
             var lastResend = System.currentTimeMillis()
 
+            val localIpStr = localCarIpv4()?.hostAddress
             while (kotlin.coroutines.coroutineContext.isActive && System.currentTimeMillis() < deadline) {
                 val packet = DatagramPacket(buffer, buffer.size)
                 try {
                     socket.receive(packet)
+                    val senderIp = packet.address?.hostAddress
+                    if (localIpStr != null && senderIp == localIpStr) continue
                     rxPackets++
                     val parsed = MdnsProbe.decodePacket(packet.data, packet.length)
-                    val senderIp = packet.address?.hostAddress
                     val needSrv = aggregator.add(parsed)
                     for (inst in needSrv) {
                         if (queriedInstances.add(inst.lowercase())) {
@@ -279,14 +314,16 @@ class CarNetwork(private val context: Context, private val log: ProtocolLog) : N
             val queriedInstances = mutableSetOf<String>()
             val buffer = ByteArray(4096)
             val deadline = System.currentTimeMillis() + timeoutMs
+            val localIpStr = localIp?.hostAddress
             while (kotlin.coroutines.coroutineContext.isActive && System.currentTimeMillis() < deadline) {
                 val packet = DatagramPacket(buffer, buffer.size)
                 try {
                     socket.receive(packet)
+                    val senderIp = packet.address?.hostAddress
+                    if (localIpStr != null && senderIp == localIpStr) continue
                     rxPackets++
                     val parsed = MdnsProbe.decodePacket(packet.data, packet.length)
                     if (!parsed.isResponse) continue
-                    val senderIp = packet.address?.hostAddress
                     val needSrv = aggregator.add(parsed)
                     for (inst in needSrv) {
                         if (queriedInstances.add(inst.lowercase())) {

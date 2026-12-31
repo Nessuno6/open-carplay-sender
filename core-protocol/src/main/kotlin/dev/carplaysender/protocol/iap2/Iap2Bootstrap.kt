@@ -71,9 +71,11 @@ class Iap2Bootstrap(
         log.info("IAP2", "Link established")
 
         send(Iap2Constants.MSG_START_IDENTIFICATION)
-        val name = await(Iap2Constants.MSG_IDENTIFICATION_INFO).param(0)?.asUtf8String() ?: "CarPlay accessory"
+        val ident = await(Iap2Constants.MSG_IDENTIFICATION_INFO)
+        val name = ident.param(0)?.asUtf8String() ?: "CarPlay accessory"
+        val identSummary = ident.params.joinToString(",") { "${it.id}(${it.data.size}B)" }
         send(Iap2Constants.MSG_IDENTIFICATION_ACCEPTED)
-        log.info("IAP2", "Identified $name")
+        log.info("IAP2", "Identified $name [params: $identSummary]")
 
         send(Iap2Constants.MSG_REQUEST_AUTH_CERT)
         val certificate = await(Iap2Constants.MSG_AUTH_CERT).param(0)?.data ?: ByteArray(0)

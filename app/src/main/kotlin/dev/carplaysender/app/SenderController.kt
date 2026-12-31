@@ -264,11 +264,13 @@ class SenderController(
 
         var lastError: IOException? = null
         val deadline = System.currentTimeMillis() + WIFI_CONNECT_WINDOW_MS
+        var scannedExtraPorts = false
+        var extraOpenPorts = emptyList<Int>()
         var round = 0
         while (true) {
             round++
             val startInfo = bootstrap.startSession.value
-            val candidates = buildCandidates(startInfo, mdnsServices, network.gatewayHost)
+            val candidates = buildCandidates(startInfo, mdnsServices, network.gatewayHost, network.localHost(), extraOpenPorts)
             if (candidates.isEmpty()) throw IOException("Head unit sent no usable address")
 
             for (candidate in candidates) {
@@ -292,6 +294,16 @@ class SenderController(
                 }
             }
 
+            // If standard ports refused and mDNS found nothing, scan common CarPlay/AirPlay/OEM ports once.
+            val gw = network.gatewayHost
+            if (!scannedExtraPorts && gw != null && mdnsServices.isEmpty() && bootstrap.startSession.value == null) {
+                scannedExtraPorts = true
+                val open = network.probeOpenTcpPorts(gw, EXTRA_SCAN_PORTS)
+                protocolLog.info("WIFI", "Port scan on $gw -> open=${if (open.isEmpty()) "none" else open.joinToString(",")}")
+                extraOpenPorts = open
+                if (open.isNotEmpty()) continue
+            }
+
             val remaining = deadline - System.currentTimeMillis()
             if (remaining <= 0L) {
                 throw lastError ?: IOException("Could not reach CarPlay service on the head unit's Wi-Fi")
@@ -307,12 +319,14 @@ class SenderController(
     private fun buildCandidates(
         startInfo: CarPlayStartInfo?,
         mdnsServices: List<MdnsProbe.ResolvedService>,
-        gatewayHost: String?
+        gatewayHost: String?,
+        localHost: String?,
+        extraOpenPorts: List<Int>
     ): List<EndpointCandidate> {
         val out = mutableListOf<EndpointCandidate>()
         val seen = mutableSetOf<String>()
         fun add(host: String?, port: Int, source: String) {
-            val clean = host?.takeIf { it.isNotBlank() && ':' !in it } ?: return
+            val clean = host?.takeIf { it.isNotBlank() && ':' !in it && it != localHost } ?: return
             if (port !in 1..65535) return
             if (seen.add("$clean:$port")) out += EndpointCandidate(clean, port, source)
         }
@@ -325,20 +339,25 @@ class SenderController(
             for (h in offered) add(h, startInfo.port, "iAP2 0x4301")
         }
 
-        // 2. Discovered mDNS services (_airplay._tcp first, then _carplay-ctrl._tcp, then others)
-        val sortedMdns = mdnsServices.sortedBy { svc ->
-            val t = svc.serviceType.lowercase()
-            when {
-                "_airplay._tcp" in t -> 0
-                "_carplay" in t -> 1
-                else -> 2
+        // 2. Discovered CarPlay/AirPlay mDNS services ONLY (never arbitrary local services)
+        val sortedMdns = mdnsServices
+            .filter { svc ->
+                val t = svc.serviceType.lowercase()
+                "_airplay._tcp" in t || "_carplay" in t
             }
-        }
+            .sortedBy { svc ->
+                if ("_airplay._tcp" in svc.serviceType.lowercase()) 0 else 1
+            }
         for (svc in sortedMdns) {
             add(svc.host, svc.port, "mDNS ${svc.serviceType}")
         }
 
-        // 3. Gateway fallbacks (standard AirPlay/CarPlay RTSP ports)
+        // 3. Open ports discovered via scan on gateway
+        if (gatewayHost != null) {
+            for (p in extraOpenPorts) add(gatewayHost, p, "gateway port scan")
+        }
+
+        // 4. Gateway fallbacks (standard AirPlay/CarPlay RTSP ports)
         if (gatewayHost != null) {
             add(gatewayHost, 7000, "gateway default")
             add(gatewayHost, 5000, "gateway alt 5000")
@@ -515,9 +534,14 @@ class SenderController(
         const val QUICK_RETRY_MS = 50L
         const val CONNECTING_MS = 3_000L
         const val EARLY_START_SESSION_MS = 1_500L
-        const val MDNS_INITIAL_MS = 3_500L
-        const val MDNS_RETRY_MS = 2_000L
+        const val MDNS_INITIAL_MS = 2_000L
+        const val MDNS_RETRY_MS = 1_500L
         const val WIFI_CONNECT_WINDOW_MS = 18_000L
         const val WIFI_RETRY_DELAY_MS = 1_200L
+        val EXTRA_SCAN_PORTS = listOf(
+            7000, 5000, 7001, 7100, 47000,
+            49152, 49153, 49154, 49155, 49156,
+            50000, 50001, 62078, 554, 8000, 8080
+        )
     }
 }
