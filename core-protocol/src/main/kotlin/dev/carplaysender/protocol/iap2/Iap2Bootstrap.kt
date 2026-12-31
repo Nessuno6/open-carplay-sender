@@ -31,7 +31,7 @@ class Iap2Bootstrap(
     private val log: ProtocolLog
 ) {
     constructor(transport: ByteStreamTransport, log: ProtocolLog) : this(transport, START_SESSION_TIMEOUT_MS, log)
-    private val link = Iap2DeviceLink(transport)
+    private val link = Iap2DeviceLink(transport, log)
 
     suspend fun negotiate(): CarPlayEndpoint = withTimeoutOrNull(TIMEOUT_MS) {
         link.open()

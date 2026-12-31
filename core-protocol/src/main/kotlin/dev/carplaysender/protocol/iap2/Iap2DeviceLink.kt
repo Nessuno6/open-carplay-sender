@@ -1,6 +1,7 @@
 package dev.carplaysender.protocol.iap2
 
 import dev.carplaysender.protocol.api.ByteStreamTransport
+import dev.carplaysender.protocol.session.ProtocolLog
 import java.io.IOException
 
 /**
@@ -10,7 +11,10 @@ import java.io.IOException
  * Runs over RFCOMM, which already delivers bytes reliably and in order, so a gap or a missing
  * acknowledgement means the peer is broken: the link fails instead of retransmitting.
  */
-class Iap2DeviceLink(private val transport: ByteStreamTransport) {
+class Iap2DeviceLink(
+    private val transport: ByteStreamTransport,
+    private val log: ProtocolLog? = null
+) {
     private var received = ByteArray(0)
     private val chunk = ByteArray(4096)
 
@@ -26,30 +30,50 @@ class Iap2DeviceLink(private val transport: ByteStreamTransport) {
     private var controlBytes = ByteArray(0)
     private val inbox = ArrayDeque<Iap2ControlMessage>()
 
+    private var handshakeLogging = false
+
     /** Completes detection and link negotiation. */
-    suspend fun open() = reportingMalformed { handshake() }
+    suspend fun open() = reportingMalformed {
+        handshakeLogging = true
+        try {
+            handshake()
+        } finally {
+            handshakeLogging = false
+        }
+    }
 
     private suspend fun handshake() {
         while (true) {
             val at = indexOfDetect()
             if (at >= 0) {
                 received = received.copyOfRange(at + Iap2Constants.DETECT_SEQUENCE.size, received.size)
+                log?.rx("IAP2", "Received DETECT")
+                write(Iap2Constants.DETECT_SEQUENCE)
+                log?.tx("IAP2", "Sent DETECT")
+                break
+            }
+            // Some Bluetooth head units jump straight into iAP2 SYN (FF 5A) without DETECT.
+            if (hasValidSynStart()) {
+                log?.rx("IAP2", "Received SYN directly (no DETECT)")
                 break
             }
             if (received.size > MAX_DETECT_BYTES) throw IOException("Peer does not speak iAP2")
             fill()
         }
-        write(Iap2Constants.DETECT_SEQUENCE)
 
         var synAcked = false
         while (true) {
             val packet = nextPacket()
+            log?.rx("IAP2", "Link pkt flags=0x%02X seq=%d ack=%d sess=%d len=%d".format(
+                packet.controlFlags, packet.seqNum, packet.ackNum, packet.sessionId, packet.payload.size
+            ))
             when {
                 packet.isRst -> throw IOException("Head unit reset the iAP2 link")
                 packet.isSyn -> {
                     negotiate(packet)
                     val flags = Iap2Constants.CTRL_SYN or Iap2Constants.CTRL_ACK
                     write(Iap2LinkPacket(flags, sentSeq, receivedSeq, 0, packet.payload).encode())
+                    log?.tx("IAP2", "Sent SYN+ACK seq=$sentSeq ack=$receivedSeq sess=$controlSession")
                     synAcked = true
                 }
                 packet.isAck && synAcked && packet.ackNum == sentSeq -> {
@@ -169,12 +193,27 @@ class Iap2DeviceLink(private val transport: ByteStreamTransport) {
     private suspend fun fill() {
         val count = transport.read(chunk)
         if (count < 0) throw IOException("Head unit closed the Bluetooth link")
-        received += chunk.copyOf(count)
+        val slice = chunk.copyOf(count)
+        if (handshakeLogging) {
+            val hex = slice.take(32).joinToString(" ") { "%02X".format(it) }
+            val suffix = if (slice.size > 32) " ..." else ""
+            log?.rx("IAP2", "Raw ($count B): $hex$suffix")
+        }
+        received += slice
     }
 
     private suspend fun write(bytes: ByteArray) {
         transport.write(bytes)
         transport.flush()
+    }
+
+    private fun hasValidSynStart(): Boolean {
+        val start = (0 until received.size - 1).firstOrNull {
+            received[it] == Iap2Constants.SOP_MSB && received[it + 1] == Iap2Constants.SOP_LSB
+        } ?: return false
+        if (received.size - start < Iap2Constants.HEADER_SIZE) return false
+        val flags = received[start + 4].toInt() and 0xFF
+        return (flags and Iap2Constants.CTRL_SYN) != 0 && Iap2LinkPacket.verifyChecksum(received, start, Iap2Constants.HEADER_SIZE)
     }
 
     private fun indexOfDetect(): Int {
