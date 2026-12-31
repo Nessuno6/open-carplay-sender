@@ -3,6 +3,7 @@ package dev.carplaysender.transport
 import android.annotation.SuppressLint
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.LinkProperties
 import android.net.MacAddress
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -54,7 +55,18 @@ class CarNetwork(private val context: Context, private val log: ProtocolLog) : N
 
     override suspend fun connectToCarAp(credentials: WifiCredentials) {
         release()
-        if (credentials.ssid.matches(P2P_SSID)) joinGroup(credentials) else requestAccessPoint(credentials)
+        if (credentials.ssid.matches(P2P_SSID)) {
+            try {
+                joinGroup(credentials)
+            } catch (e: IOException) {
+                // Some BMW/Mini head units broadcast a normal WPA2 AP whose SSID starts with DIRECT-.
+                log.info("WIFI", "Wi-Fi Direct did not connect (${e.message}); trying standard Wi-Fi hotspot")
+                release()
+                requestAccessPoint(credentials)
+            }
+        } else {
+            requestAccessPoint(credentials)
+        }
         log.info("WIFI", "Joined the head unit's network")
     }
 
@@ -123,9 +135,37 @@ class CarNetwork(private val context: Context, private val log: ProtocolLog) : N
         }
 
     private suspend fun requestAccessPoint(credentials: WifiCredentials) {
-        val specifier = WifiNetworkSpecifier.Builder().setSsid(credentials.ssid)
+        try {
+            requestAccessPointOnce(credentials, hidden = false, includeBssid = !credentials.bssid.isNullOrBlank())
+        } catch (firstError: IOException) {
+            // Retry with directed hidden-SSID scan and without BSSID pinning: some BMW/Mini
+            // head units hide their hotspot SSID or report a base WLAN MAC instead of the AP BSSID.
+            log.info("WIFI", "Retrying head unit Wi-Fi with hidden-SSID probe")
+            unregisterNetworkCallback()
+            try {
+                requestAccessPointOnce(credentials, hidden = true, includeBssid = false)
+            } catch (_: IOException) {
+                throw firstError
+            }
+        }
+    }
+
+    private suspend fun requestAccessPointOnce(
+        credentials: WifiCredentials,
+        hidden: Boolean,
+        includeBssid: Boolean
+    ) {
+        val specifier = WifiNetworkSpecifier.Builder()
+            .setSsid(credentials.ssid)
+            .setIsHiddenSsid(hidden)
             .apply { if (credentials.passphrase.isNotEmpty()) setWpa2Passphrase(credentials.passphrase) }
-            .apply { credentials.bssid?.let { setBssid(MacAddress.fromString(it)) } }
+            .apply {
+                if (includeBssid) {
+                    credentials.bssid?.let { raw ->
+                        runCatching { MacAddress.fromString(raw) }.getOrNull()?.let(::setBssid)
+                    }
+                }
+            }
             .build()
         val request = NetworkRequest.Builder()
             .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
@@ -138,11 +178,29 @@ class CarNetwork(private val context: Context, private val log: ProtocolLog) : N
             override fun onUnavailable() { available.completeExceptionally(IOException("Joining the head unit's Wi-Fi was declined or failed")) }
         }
         networkCallback = callback
-        log.info("WIFI", "Android will ask to join the head unit's Wi-Fi")
+        log.info("WIFI", "Android will ask to join ${credentials.ssid}${if (hidden) " (hidden probe)" else ""}")
         connectivity.requestNetwork(request, callback, PROMPT_TIMEOUT_MS)
         network = available.await().also { joined ->
-            gatewayHost = connectivity.getLinkProperties(joined)?.dhcpServerAddress?.hostAddress
+            gatewayHost = extractGatewayHost(connectivity.getLinkProperties(joined))
         }
+    }
+
+    private fun unregisterNetworkCallback() {
+        networkCallback?.let { runCatching { connectivity.unregisterNetworkCallback(it) } }
+        networkCallback = null
+        network = null
+    }
+
+    private fun extractGatewayHost(props: LinkProperties?): String? {
+        if (props == null) return null
+        props.dhcpServerAddress?.hostAddress?.let { return it }
+        props.routes
+            .firstOrNull { route ->
+                val gw = route.gateway
+                gw is Inet4Address && !gw.isAnyLocalAddress && !gw.isLoopbackAddress
+            }
+            ?.gateway?.hostAddress?.let { return it }
+        return props.dnsServers.firstOrNull { it is Inet4Address }?.hostAddress
     }
 
     override suspend fun openTcp(host: String, port: Int): ByteStreamTransport {
@@ -164,9 +222,7 @@ class CarNetwork(private val context: Context, private val log: ProtocolLog) : N
         UdpTransport(DatagramSocket(InetSocketAddress(groupAddress, bindPort)).also { network?.bindSocket(it) })
 
     override suspend fun release() {
-        networkCallback?.let(connectivity::unregisterNetworkCallback)
-        networkCallback = null
-        network = null
+        unregisterNetworkCallback()
         gatewayHost = null
         groupAddress = null
         p2p?.let { (manager, channel) ->
@@ -189,7 +245,7 @@ class CarNetwork(private val context: Context, private val log: ProtocolLog) : N
 
     private companion object {
         val P2P_SSID = Regex("DIRECT-[a-zA-Z0-9]{2}.*")
-        const val JOIN_TIMEOUT_MS = 30_000L
+        const val JOIN_TIMEOUT_MS = 15_000L
         const val ADDRESS_TIMEOUT_MS = 10_000L
         const val PROMPT_TIMEOUT_MS = 60_000
         const val CONNECT_TIMEOUT_MS = 10_000
