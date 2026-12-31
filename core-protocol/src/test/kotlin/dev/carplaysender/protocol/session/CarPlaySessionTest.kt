@@ -378,4 +378,17 @@ class CarPlaySessionTest {
         receiver.endSession()
         withTimeout(5_000) { running.await() }
     }
+
+    @Test
+    fun `iAP2 over RTSP command channel authenticates when stream 130 is absent`() = runBlocking {
+        receiver.acceptIap2OverCommand = true
+        val delegate = Delegate()
+        val running = async(Dispatchers.Default) { session(delegate).run("127.0.0.1", receiver.port) }
+        withTimeout(10_000) { delegate.controlReady.await() }
+
+        assertEquals(true, receiver.iap2CommandAuthenticated.next())
+
+        receiver.endSession()
+        withTimeout(5_000) { running.await() }
+    }
 }

@@ -53,6 +53,8 @@ class MockReceiver(private val setupCode: String = "3939") : AutoCloseable {
     var micPayloads: List<ByteArray> = emptyList()
     /** When true, accepts RTSP SETUP type=130 (iAP2 over Wi-Fi) and runs a full encrypted iAP2 handshake. */
     @Volatile var acceptIap2Tunnel: Boolean = false
+    /** When true, runs an iAP2 handshake over legacy RTSP iAPSendMessage commands (BMW/Mini EntryEVO). */
+    @Volatile var acceptIap2OverCommand: Boolean = false
     /** When true, omits displays/hid/audio from unauthenticated GET /info (matches BMW/Mini EntryEVO). */
     @Volatile var omitDisplaysBeforeAuth: Boolean = false
     /** When true, only returns displays when GET /info includes a qualifier plist requesting "displays". */
@@ -60,6 +62,8 @@ class MockReceiver(private val setupCode: String = "3939") : AutoCloseable {
     /** When non-null, rejects /pair-setup and /pair-verify with 403 unless X-Apple-HKP matches. */
     @Volatile var requiredHkp: String? = null
     val iap2TunnelAuthenticated = LinkedBlockingQueue<Boolean>()
+    val iap2CommandAuthenticated = LinkedBlockingQueue<Boolean>()
+    private val iap2CommandReplies = LinkedBlockingQueue<ByteArray>()
 
     private val server = ServerSocket(0, 5, InetAddress.getLoopbackAddress())
     val port: Int get() = server.localPort
@@ -124,7 +128,14 @@ class MockReceiver(private val setupCode: String = "3939") : AutoCloseable {
                     path == "/pair-setup" -> pairing.setup(Tlv8.decode(request.body))
                     path == "/pair-verify" -> pairing.verify(Tlv8.decode(request.body))
                     path == "/command" -> {
-                        (BplistDecoder.decode(request.body) as? PDict)?.let(commands::add)
+                        val cmd = BplistDecoder.decode(request.body) as? PDict
+                        if (cmd != null) {
+                            commands.add(cmd)
+                            if (cmd.string("type") == "iAPSendMessage") {
+                                val data = cmd.dict("params")?.data("data") ?: cmd.data("data")
+                                if (data != null && data.isNotEmpty()) iap2CommandReplies.add(data)
+                            }
+                        }
                         ByteArray(0)
                     }
                     request.method == "SETUP" -> BplistEncoder.encode(setup(socket, request))
@@ -252,12 +263,88 @@ class MockReceiver(private val setupCode: String = "3939") : AutoCloseable {
         closeables.add(socket)
         eventCipher = HapEncryptedStream(hkdf(shared, "Events-Salt", "Events-Write-Encryption-Key"), hkdf(shared, "Events-Salt", "Events-Read-Encryption-Key"))
         eventSocket = socket
+        if (acceptIap2OverCommand) {
+            background { iap2OverCommand() }
+        }
         val buffer = ByteArray(4096)
         while (true) {
             val n = socket.getInputStream().read(buffer)
             if (n < 0) return
             acks.add(eventCipher.feed(buffer.copyOf(n)).decodeToString())
         }
+    }
+
+    private fun iap2OverCommand() {
+        var plain = ByteArray(0)
+        fun readAtLeast(n: Int): ByteArray {
+            while (plain.size < n) {
+                plain += iap2CommandReplies.take()
+            }
+            val out = plain.copyOf(n)
+            plain = plain.copyOfRange(n, plain.size)
+            return out
+        }
+        fun sendBytes(bytes: ByteArray) {
+            sendCommand(
+                PDict(
+                    mapOf(
+                        "type" to PString("iAPSendMessage"),
+                        "params" to PDict(mapOf("data" to PData(bytes)))
+                    )
+                )
+            )
+        }
+        fun readPacket(): Iap2LinkPacket {
+            val head = readAtLeast(9)
+            val len = ((head[2].toInt() and 0xFF) shl 8) or (head[3].toInt() and 0xFF)
+            return Iap2LinkPacket.decode(head + readAtLeast(len - 9))
+        }
+
+        var seq = 42
+        var peerSeq = 0
+        var csmBuf = ByteArray(0)
+        fun sendMsg(id: Int, vararg params: Iap2Param) {
+            seq = (seq + 1) and 0xFF
+            val payload = Iap2ControlMessage(id, params.toList()).encode()
+            sendBytes(Iap2LinkPacket(Iap2Constants.CTRL_ACK, seq, peerSeq, 10, payload).encode())
+        }
+        fun expectMsg(id: Int): Iap2ControlMessage {
+            while (true) {
+                if (csmBuf.size >= 6) {
+                    val len = ((csmBuf[2].toInt() and 0xFF) shl 8) or (csmBuf[3].toInt() and 0xFF)
+                    if (csmBuf.size >= len) {
+                        val msg = Iap2ControlMessage.decode(csmBuf.copyOf(len))
+                        csmBuf = csmBuf.copyOfRange(len, csmBuf.size)
+                        if (msg.messageId == id) return msg
+                        continue
+                    }
+                }
+                val pkt = readPacket()
+                if (pkt.payload.isEmpty()) continue
+                peerSeq = pkt.seqNum
+                csmBuf += pkt.payload
+                sendBytes(Iap2LinkPacket(Iap2Constants.CTRL_ACK, seq, peerSeq, 0).encode())
+            }
+        }
+
+        sendBytes(Iap2Constants.DETECT_SEQUENCE)
+        check(readAtLeast(6).contentEquals(Iap2Constants.DETECT_SEQUENCE))
+        val syn = Iap2LinkPacket.buildSyn(seq, maxOutstanding = 4, maxPacketSize = 2048, controlSessionId = 10)
+        sendBytes(syn.encode())
+        val synAck = readPacket()
+        check(synAck.isSyn && synAck.isAck && synAck.ackNum == seq)
+        peerSeq = synAck.seqNum
+        sendBytes(Iap2LinkPacket(Iap2Constants.CTRL_ACK, seq, peerSeq, 0).encode())
+
+        expectMsg(Iap2Constants.MSG_START_IDENTIFICATION)
+        sendMsg(Iap2Constants.MSG_IDENTIFICATION_INFO, Iap2Param(0, "Mock EntryEVO".toByteArray() + 0))
+        expectMsg(Iap2Constants.MSG_IDENTIFICATION_ACCEPTED)
+        expectMsg(Iap2Constants.MSG_REQUEST_AUTH_CERT)
+        sendMsg(Iap2Constants.MSG_AUTH_CERT, Iap2Param(0, ByteArray(128) { 1 }))
+        expectMsg(Iap2Constants.MSG_REQUEST_AUTH_CHALLENGE)
+        sendMsg(Iap2Constants.MSG_AUTH_RESPONSE, Iap2Param(0, ByteArray(64)))
+        expectMsg(Iap2Constants.MSG_AUTH_SUCCEEDED)
+        iap2CommandAuthenticated.add(true)
     }
 
     private fun screen(socket: Socket, key: ByteArray) {

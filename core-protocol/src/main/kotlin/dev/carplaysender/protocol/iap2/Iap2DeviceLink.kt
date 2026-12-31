@@ -13,7 +13,8 @@ import java.io.IOException
  */
 class Iap2DeviceLink(
     private val transport: ByteStreamTransport,
-    private val log: ProtocolLog? = null
+    private val log: ProtocolLog? = null,
+    private val logTag: String = "IAP2"
 ) {
     private var received = ByteArray(0)
     private val chunk = ByteArray(4096)
@@ -47,14 +48,14 @@ class Iap2DeviceLink(
             val at = indexOfDetect()
             if (at >= 0) {
                 received = received.copyOfRange(at + Iap2Constants.DETECT_SEQUENCE.size, received.size)
-                log?.rx("IAP2", "Received DETECT")
+                log?.rx(logTag, "Received DETECT")
                 write(Iap2Constants.DETECT_SEQUENCE)
-                log?.tx("IAP2", "Sent DETECT")
+                log?.tx(logTag, "Sent DETECT")
                 break
             }
             // Some Bluetooth head units jump straight into iAP2 SYN (FF 5A) without DETECT.
             if (hasValidSynStart()) {
-                log?.rx("IAP2", "Received SYN directly (no DETECT)")
+                log?.rx(logTag, "Received SYN directly (no DETECT)")
                 break
             }
             if (received.size > MAX_DETECT_BYTES) throw IOException("Peer does not speak iAP2")
@@ -64,7 +65,7 @@ class Iap2DeviceLink(
         var synAcked = false
         while (true) {
             val packet = nextPacket()
-            log?.rx("IAP2", "Link pkt flags=0x%02X seq=%d ack=%d sess=%d len=%d".format(
+            log?.rx(logTag, "Link pkt flags=0x%02X seq=%d ack=%d sess=%d len=%d".format(
                 packet.controlFlags, packet.seqNum, packet.ackNum, packet.sessionId, packet.payload.size
             ))
             when {
@@ -73,7 +74,7 @@ class Iap2DeviceLink(
                     negotiate(packet)
                     val flags = Iap2Constants.CTRL_SYN or Iap2Constants.CTRL_ACK
                     write(Iap2LinkPacket(flags, sentSeq, receivedSeq, 0, packet.payload).encode())
-                    log?.tx("IAP2", "Sent SYN+ACK seq=$sentSeq ack=$receivedSeq sess=$controlSession")
+                    log?.tx(logTag, "Sent SYN+ACK seq=$sentSeq ack=$receivedSeq sess=$controlSession")
                     synAcked = true
                 }
                 packet.isAck && synAcked && packet.ackNum == sentSeq -> {
@@ -197,7 +198,7 @@ class Iap2DeviceLink(
         if (handshakeLogging) {
             val hex = slice.take(32).joinToString(" ") { "%02X".format(it) }
             val suffix = if (slice.size > 32) " ..." else ""
-            log?.rx("IAP2", "Raw ($count B): $hex$suffix")
+            log?.rx(logTag, "Raw ($count B): $hex$suffix")
         }
         received += slice
     }

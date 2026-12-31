@@ -6,23 +6,38 @@ import java.security.SecureRandom
 import java.security.cert.CertificateFactory
 
 /**
- * Runs the iAP2 link and control session over an AirPlay Wi-Fi DataStream tunnel (stream type 130).
+ * Runs the iAP2 link and control session over either an AirPlay Wi-Fi DataStream tunnel
+ * (stream type 130) or legacy RTSP `iAPSendMessage` commands (used by BMW/Mini EntryEVO).
  *
- * Head units such as BMW/Mini NBT Evo require this secondary control link after Wi-Fi handoff;
- * without it they can show no picture or drop the CarPlay session after ~10 seconds.
+ * Head units such as BMW/Mini NBT Evo / EntryEVO require this secondary control link after Wi-Fi
+ * handoff; without it they can show no picture or drop the CarPlay session after ~10 seconds.
  */
-class Iap2Tunnel(transport: ByteStreamTransport, private val log: ProtocolLog) {
-    private val link = Iap2DeviceLink(transport)
+class Iap2Tunnel(
+    transport: ByteStreamTransport,
+    private val log: ProtocolLog,
+    private val logTag: String = "IAP2-WIFI"
+) {
+    private val link = Iap2DeviceLink(transport, log, logTag)
 
     /** Runs the tunnel until the head unit closes it or the coroutine is cancelled. */
     suspend fun run() {
         link.open()
-        log.info("IAP2-WIFI", "Link established")
+        log.info(logTag, "Link established")
 
         send(Iap2Constants.MSG_START_IDENTIFICATION)
-        val name = await(Iap2Constants.MSG_IDENTIFICATION_INFO).param(0)?.asUtf8String() ?: "CarPlay accessory"
+        val ident = await(Iap2Constants.MSG_IDENTIFICATION_INFO)
+        val name = ident.param(0)?.asUtf8String() ?: "CarPlay accessory"
+        fun formatMsgIds(paramId: Int): String {
+            val d = ident.param(paramId)?.data ?: return "none"
+            val ids = buildList {
+                for (i in 0 until d.size - 1 step 2) {
+                    add(((d[i].toInt() and 0xFF) shl 8) or (d[i + 1].toInt() and 0xFF))
+                }
+            }
+            return if (ids.isEmpty()) "none" else ids.joinToString(",") { "0x%04X".format(it) }
+        }
         send(Iap2Constants.MSG_IDENTIFICATION_ACCEPTED)
-        log.info("IAP2-WIFI", "Identified $name")
+        log.info(logTag, "Identified $name [sentByAcc=${formatMsgIds(6)} | rxFromDev=${formatMsgIds(7)}]")
 
         send(Iap2Constants.MSG_REQUEST_AUTH_CERT)
         val certificate = await(Iap2Constants.MSG_AUTH_CERT).param(0)?.data ?: ByteArray(0)
@@ -30,11 +45,11 @@ class Iap2Tunnel(transport: ByteStreamTransport, private val log: ProtocolLog) {
         send(Iap2Constants.MSG_REQUEST_AUTH_CHALLENGE, Iap2Param(0, challenge))
         await(Iap2Constants.MSG_AUTH_RESPONSE)
         send(Iap2Constants.MSG_AUTH_SUCCEEDED)
-        log.info("IAP2-WIFI", "Authenticated $name")
+        log.info(logTag, "Authenticated $name")
 
         while (true) {
             val msg = link.receive()
-            log.rx("IAP2-WIFI", "Message 0x%04X".format(msg.messageId))
+            log.rx(logTag, "Message 0x%04X (${msg.params.size} params)".format(msg.messageId))
         }
     }
 
@@ -46,14 +61,14 @@ class Iap2Tunnel(transport: ByteStreamTransport, private val log: ProtocolLog) {
     }
 
     private suspend fun send(id: Int, vararg params: Iap2Param) {
-        log.tx("IAP2-WIFI", "Message 0x%04X".format(id))
+        log.tx(logTag, "Message 0x%04X".format(id))
         link.send(Iap2ControlMessage(id, params.toList()))
     }
 
     private suspend fun await(id: Int): Iap2ControlMessage {
         while (true) {
             val message = link.receive()
-            log.rx("IAP2-WIFI", "Message 0x%04X".format(message.messageId))
+            log.rx(logTag, "Message 0x%04X".format(message.messageId))
             if (message.messageId == id) return message
         }
     }

@@ -384,8 +384,25 @@ class CarPlaySession(
                         ended.complete("$what connection: $reason")
                     }
 
+                    val iap2Commands = Iap2CommandTransport { packet ->
+                        val plist = PlistValue.PDict(
+                            linkedMapOf(
+                                "type" to PlistValue.PString("iAPSendMessage"),
+                                "params" to PlistValue.PDict(mapOf("data" to PlistValue.PData(packet)))
+                            )
+                        )
+                        rtsp.request("POST", "/command", plist, quiet = true)
+                    }.also(transports::add)
+                    launch {
+                        try {
+                            Iap2Tunnel(iap2Commands, log, logTag = "IAP2-CMD").run()
+                        } catch (e: IOException) {
+                            log.info("IAP2-CMD", "Closed: ${e.message}")
+                        }
+                    }
+
                     val events = EventChannel(connect(port(setup, "eventPort")), SessionKeys.eventStream(secret), { type, body ->
-                        handleCommand(info, type, body)
+                        handleCommand(info, type, body, iap2Commands)
                     }, log)
                     untilClosed("Event") { events.run() }
 
@@ -427,6 +444,7 @@ class CarPlaySession(
 
                         log.info("SESSION", "Ended by the head unit (${ended.await()})")
                     } finally {
+                        log.info("VIDEO", "Stream totals: ${video.sentFrames} frames (${video.sentBytes / 1024} KB), dropped=${video.droppedFrames}")
                         audioControl.closeAll()
                     }
                 } finally {
@@ -447,18 +465,25 @@ class CarPlaySession(
     private suspend fun monitor(rtsp: RtspClient, info: ReceiverInfo, video: VideoStream): Nothing {
         var frames = 0L
         var bytes = 0L
+        var loggedFirstFrames = false
         while (true) {
+            val totalFrames = video.sentFrames
+            val totalBytes = video.sentBytes
+            if (!loggedFirstFrames && totalFrames > 0L) {
+                loggedFirstFrames = true
+                log.info("VIDEO", "Streaming active: $totalFrames frames (${totalBytes / 1024} KB), dropped=${video.droppedFrames}")
+            }
             onStage(
                 SessionStage.Streaming(
                     receiverName = info.name,
                     display = info.mainDisplay,
-                    videoFps = (video.sentFrames - frames) * 1000f / FEEDBACK_MS,
-                    videoBitrateKbps = ((video.sentBytes - bytes) * 8 / FEEDBACK_MS).toInt(),
+                    videoFps = (totalFrames - frames) * 1000f / FEEDBACK_MS,
+                    videoBitrateKbps = ((totalBytes - bytes) * 8 / FEEDBACK_MS).toInt(),
                     droppedFrames = video.droppedFrames
                 )
             )
-            frames = video.sentFrames
-            bytes = video.sentBytes
+            frames = totalFrames
+            bytes = totalBytes
             delay(FEEDBACK_MS)
             // Cancelling a request part-way would close the connection TEARDOWN still needs. The long
             // timeout rides out Wi-Fi stalls: receivers themselves wait about 20 s before giving up.
@@ -466,8 +491,16 @@ class CarPlaySession(
         }
     }
 
-    private fun handleCommand(info: ReceiverInfo, type: String, body: PlistValue.PDict) {
+    private fun handleCommand(info: ReceiverInfo, type: String, body: PlistValue.PDict, iap2Commands: Iap2CommandTransport) {
         when (type) {
+            "iAPSendMessage" -> {
+                val data = body.dict("params")?.data("data") ?: body.data("data")
+                if (data != null && data.isNotEmpty()) {
+                    iap2Commands.feed(data)
+                } else {
+                    log.rx("EVENT", "iAPSendMessage (empty) ${ReceiverInfo.summarize(body)}")
+                }
+            }
             "hidSendReport" -> {
                 val report = body.data("hidReport") ?: return
                 info.decodeHid(body.string("uuid").orEmpty(), report).forEach(delegate::onHidEvent)
