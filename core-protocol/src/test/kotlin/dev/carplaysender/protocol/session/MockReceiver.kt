@@ -55,6 +55,8 @@ class MockReceiver(private val setupCode: String = "3939") : AutoCloseable {
     @Volatile var acceptIap2Tunnel: Boolean = false
     /** When true, omits displays/hid/audio from unauthenticated GET /info (matches BMW/Mini EntryEVO). */
     @Volatile var omitDisplaysBeforeAuth: Boolean = false
+    /** When true, only returns displays when GET /info includes a qualifier plist requesting "displays". */
+    @Volatile var requireQualifierForDisplays: Boolean = false
     /** When non-null, rejects /pair-setup and /pair-verify with 403 unless X-Apple-HKP matches. */
     @Volatile var requiredHkp: String? = null
     val iap2TunnelAuthenticated = LinkedBlockingQueue<Boolean>()
@@ -114,7 +116,11 @@ class MockReceiver(private val setupCode: String = "3939") : AutoCloseable {
                     continue
                 }
                 val body = when {
-                    path == "/info" -> BplistEncoder.encode(info(authenticated = cipher != null))
+                    path == "/info" -> {
+                        val reqDict = if (request.body.isNotEmpty()) BplistDecoder.decode(request.body) as? PDict else null
+                        val qualified = reqDict?.array("qualifier").orEmpty().filterIsInstance<PString>().map { it.value }.toSet()
+                        BplistEncoder.encode(info(authenticated = cipher != null, requestedQualifier = qualified))
+                    }
                     path == "/pair-setup" -> pairing.setup(Tlv8.decode(request.body))
                     path == "/pair-verify" -> pairing.verify(Tlv8.decode(request.body))
                     path == "/command" -> {
@@ -143,13 +149,15 @@ class MockReceiver(private val setupCode: String = "3939") : AutoCloseable {
         }
     }
 
-    private fun info(authenticated: Boolean): PDict {
+    private fun info(authenticated: Boolean, requestedQualifier: Set<String> = emptySet()): PDict {
         val base = linkedMapOf<String, PlistValue>(
             "name" to PString("Mock HU"),
             "deviceID" to PString("AA:BB:CC:00:11:22"),
             "sourceVersion" to PString("1.0")
         )
-        if (authenticated || !omitDisplaysBeforeAuth) {
+        val allowDisplays = (authenticated || !omitDisplaysBeforeAuth) &&
+            (!requireQualifierForDisplays || "displays" in requestedQualifier)
+        if (allowDisplays) {
             base["displays"] = PArray(listOf(PDict(mapOf(
                 "type" to PInt(110), "uuid" to PString("main"), "widthPixels" to PInt(1280), "heightPixels" to PInt(720),
                 "widthPhysical" to PInt(200), "heightPhysical" to PInt(110), "maxFPS" to PInt(30)

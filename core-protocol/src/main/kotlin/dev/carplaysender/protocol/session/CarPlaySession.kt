@@ -132,14 +132,68 @@ class CarPlaySession(
             rtsp.enableEncryption(HapEncryptedStream(keys.controllerToAccessoryKey, keys.accessoryToControllerKey))
             log.info("CRYPTO", "Control channel encrypted")
             // The first answer came from an unauthenticated peer; only this one may be trusted.
-            val postAuthPlist = rtsp.request("GET", "/info").bodyAsPlist()
-            log.info("INFO", "Post-auth: ${ReceiverInfo.summarize(postAuthPlist)}")
-            val info = ReceiverInfo.parse(postAuthPlist)
-            info.rejectedHidDevices.forEach { log.info("HID", "Unusable input device $it") }
-            stream(host, control, rtsp, info, keys.sharedSecret)
+            val postAuthPlist = fetchDetailedInfo(rtsp, stage = "Post-auth")
+            stream(host, control, rtsp, postAuthPlist, keys.sharedSecret)
         } finally {
             control.close()
         }
+    }
+
+    /**
+     * Fetches encrypted GET /info. Some head units (such as BMW/Mini EntryEVO) omit `displays`
+     * on a bare 0-byte GET /info; when absent we also try a qualified plist request and an
+     * AirPlay-versioned header request, merging any newly returned keys into the base dictionary.
+     */
+    private suspend fun fetchDetailedInfo(rtsp: RtspClient, stage: String): PlistValue.PDict {
+        val base = rtsp.request("GET", "/info").bodyAsPlist() as? PlistValue.PDict
+            ?: throw IllegalArgumentException("/info is not a dictionary")
+        log.info("INFO", "$stage: ${ReceiverInfo.summarize(base)}")
+        if (ReceiverInfo.hasDisplay(base)) return base
+
+        val merged = LinkedHashMap<String, PlistValue>(base.entries)
+
+        val qualifierBody = PlistValue.PDict(
+            mapOf(
+                "qualifier" to PlistValue.PArray(
+                    listOf(
+                        "displays", "hidDevices", "modes", "initialModes",
+                        "oemIcons", "oemIconLabel", "oemIconVisible", "viewAreas"
+                    ).map(PlistValue::PString)
+                )
+            )
+        )
+        runCatching {
+            rtsp.request("GET", "/info", plist = qualifierBody).bodyAsPlist() as? PlistValue.PDict
+        }.onSuccess { qualified ->
+            if (qualified != null) {
+                log.info("INFO", "$stage (qualified): ${ReceiverInfo.summarize(qualified)}")
+                merged.putAll(qualified.entries)
+            }
+        }.onFailure { err ->
+            log.info("INFO", "$stage (qualified) failed: ${err.message}")
+        }
+        val afterQualified = PlistValue.PDict(merged)
+        if (ReceiverInfo.hasDisplay(afterQualified)) return afterQualified
+
+        runCatching {
+            rtsp.request(
+                "GET",
+                "/info",
+                extraHeaders = mapOf(
+                    "User-Agent" to "AirPlay/366.0",
+                    "X-Apple-ProtocolVersion" to "1.1",
+                    "X-Apple-Client-Name" to sender.name
+                )
+            ).bodyAsPlist() as? PlistValue.PDict
+        }.onSuccess { versioned ->
+            if (versioned != null) {
+                log.info("INFO", "$stage (AirPlay hdrs): ${ReceiverInfo.summarize(versioned)}")
+                merged.putAll(versioned.entries)
+            }
+        }.onFailure { err ->
+            log.info("INFO", "$stage (AirPlay hdrs) failed: ${err.message}")
+        }
+        return PlistValue.PDict(merged)
     }
 
     private suspend fun authenticate(rtsp: RtspClient, info: ReceiverIdentityInfo, expectedKey: ByteArray?): HapSessionKeys {
@@ -278,7 +332,13 @@ class CarPlaySession(
         log.rx("PAIR", "$label: $summary")
     }
 
-    private suspend fun stream(host: String, control: ByteStreamTransport, rtsp: RtspClient, info: ReceiverInfo, secret: ByteArray) {
+    private suspend fun stream(
+        host: String,
+        control: ByteStreamTransport,
+        rtsp: RtspClient,
+        initialInfoPlist: PlistValue.PDict,
+        secret: ByteArray
+    ) {
         val clock = MediaClock()
         val sessionPath = "/${random.nextInt(Int.MAX_VALUE)}"
         val udp = network.openUdp()
@@ -293,6 +353,25 @@ class CarPlaySession(
                 val setup = rtsp.request("SETUP", sessionPath, sessionParameters(timing.port)).bodyAsPlist() as? PlistValue.PDict
                 log.info("SETUP", "Session: ${ReceiverInfo.summarize(setup)}")
                 try {
+                    // If the receiver withheld `displays` before session SETUP, re-check now (and inspect SETUP reply).
+                    var mergedInfoPlist = initialInfoPlist
+                    if (!ReceiverInfo.hasDisplay(mergedInfoPlist)) {
+                        if (setup != null && ReceiverInfo.hasDisplay(setup)) {
+                            mergedInfoPlist = PlistValue.PDict(LinkedHashMap(mergedInfoPlist.entries).apply { putAll(setup.entries) })
+                        } else {
+                            runCatching { fetchDetailedInfo(rtsp, stage = "Post-SETUP") }.onSuccess { afterSetup ->
+                                mergedInfoPlist = PlistValue.PDict(LinkedHashMap(mergedInfoPlist.entries).apply { putAll(afterSetup.entries) })
+                            }
+                        }
+                    }
+                    val info = if (ReceiverInfo.hasDisplay(mergedInfoPlist)) {
+                        ReceiverInfo.parse(mergedInfoPlist)
+                    } else {
+                        log.info("INFO", "Head unit still omitted displays after SETUP; trying default 800x480@60 fallback")
+                        ReceiverInfo.parseWithFallbackDisplay(mergedInfoPlist, FALLBACK_DISPLAY)
+                    }
+                    info.rejectedHidDevices.forEach { log.info("HID", "Unusable input device $it") }
+
                     // Head units end a session by closing or resetting these connections, in any order.
                     val ended = CompletableDeferred<String>()
                     fun CoroutineScope.untilClosed(what: String, block: suspend () -> Unit) = launch {
@@ -424,7 +503,7 @@ class CarPlaySession(
                 log.rx("EVENT", "requestUI $url")
                 delegate.onRequestUi(url)
             }
-            else -> log.rx("EVENT", type.ifEmpty { "(untyped command)" })
+            else -> log.rx("EVENT", "${type.ifEmpty { "(untyped command)" }} ${ReceiverInfo.summarize(body)}")
         }
     }
 
@@ -448,11 +527,12 @@ class CarPlaySession(
             "streams" to PlistValue.PArray(
                 listOf(
                     PlistValue.PDict(
-                        linkedMapOf(
+                        linkedMapOf<String, PlistValue>(
                             "type" to PlistValue.PInt(ReceiverInfo.STREAM_MAIN_SCREEN),
-                            "streamConnectionID" to PlistValue.PInt(connectionId),
-                            "uuid" to PlistValue.PString(displayUuid)
-                        )
+                            "streamConnectionID" to PlistValue.PInt(connectionId)
+                        ).apply {
+                            if (displayUuid.isNotEmpty()) put("uuid", PlistValue.PString(displayUuid))
+                        }
                     )
                 )
             )
@@ -731,5 +811,13 @@ class CarPlaySession(
         const val FEEDBACK_MS = 2_000L
         const val FEEDBACK_TIMEOUT_MS = 20_000L
         const val TEARDOWN_MS = 1_000L
+        val FALLBACK_DISPLAY = DisplayConfig(
+            uuid = "",
+            widthPixels = 800,
+            heightPixels = 480,
+            widthPhysicalMm = 152,
+            heightPhysicalMm = 91,
+            maxFps = 60
+        )
     }
 }

@@ -131,6 +131,8 @@ class ReceiverInfo(
                                 }
                             } else item.toString()
                         }
+                    } else if (value.items.size <= 4 && value.items.all { it is PlistValue.PString }) {
+                        value.items.joinToString(prefix = "[", postfix = "]") { "'${(it as PlistValue.PString).value}'" }
                     } else "[${value.items.size}]"
                     is PlistValue.PDict -> "{${value.entries.keys.joinToString(",")}}"
                     else -> value.toString()
@@ -140,12 +142,27 @@ class ReceiverInfo(
             return parts.joinToString(" ")
         }
 
-        fun parse(plist: PlistValue?): ReceiverInfo {
+        fun hasDisplay(plist: PlistValue?): Boolean {
+            val dict = plist as? PlistValue.PDict ?: return false
+            return dict.array("displays").orEmpty().any { it is PlistValue.PDict }
+        }
+
+        fun parse(plist: PlistValue?): ReceiverInfo = parseInternal(plist, fallbackDisplay = null)
+
+        fun parseWithFallbackDisplay(plist: PlistValue?, fallbackDisplay: DisplayConfig): ReceiverInfo =
+            parseInternal(plist, fallbackDisplay = fallbackDisplay)
+
+        private fun parseInternal(plist: PlistValue?, fallbackDisplay: DisplayConfig?): ReceiverInfo {
             val info = requireNotNull(plist as? PlistValue.PDict) { "/info is not a dictionary" }
             val displays = info.array("displays").orEmpty().filterIsInstance<PlistValue.PDict>()
-            val main = requireNotNull(
-                displays.firstOrNull { it.int("type") == STREAM_MAIN_SCREEN } ?: displays.firstOrNull()
-            ) { "Head unit reports no display (keys=${info.entries.keys.joinToString(",")})" }
+            val main = displays.firstOrNull { it.int("type") == STREAM_MAIN_SCREEN } ?: displays.firstOrNull()
+            val resolvedDisplay = if (main != null) {
+                displayConfig(main)
+            } else {
+                requireNotNull(fallbackDisplay) {
+                    "Head unit reports no display (keys=${info.entries.keys.joinToString(",")})"
+                }
+            }
 
             val hid = LinkedHashMap<String, HidParsedDescriptor>()
             val rejected = mutableListOf<String>()
@@ -180,7 +197,7 @@ class ReceiverInfo(
                 model = info.string("model").orEmpty(),
                 sourceVersion = info.string("sourceVersion").orEmpty(),
                 features = info.int("features") ?: 0L,
-                mainDisplay = displayConfig(main),
+                mainDisplay = resolvedDisplay,
                 hidDevices = hid,
                 rejectedHidDevices = rejected,
                 audioFormats = audioFormats,
