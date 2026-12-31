@@ -86,7 +86,17 @@ class RtspClient(
                 throw IOException("Response out of order: CSeq ${response.cSeq}, expected $seq")
             }
             if (!quiet) log.rx("RTSP", "${response.statusCode} ${response.reasonPhrase} #$seq (${response.body.size} B)")
-            if (response.statusCode !in 200..299) throw RtspStatusException(response.statusCode, "$method $path")
+            if (response.statusCode !in 200..299) {
+                if (!quiet) {
+                    val ct = response.headers["content-type"]?.let { " ct=$it" }.orEmpty()
+                    val preview = if (response.body.isNotEmpty()) {
+                        val slice = response.body.copyOf(minOf(response.body.size, 64))
+                        " body=${slice.joinToString(" ") { "%02X".format(it) }}"
+                    } else ""
+                    log.info("RTSP", "Error ${response.statusCode} on $method $path$ct$preview")
+                }
+                throw RtspStatusException(response.statusCode, "$method $path")
+            }
             response
         } ?: throw IOException("Head unit did not answer $method $path in time")
     }

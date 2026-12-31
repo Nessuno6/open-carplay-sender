@@ -6,6 +6,16 @@ import dev.carplaysender.protocol.hid.HidInputEvent
 import dev.carplaysender.protocol.hid.HidParsedDescriptor
 import dev.carplaysender.protocol.hid.HidReportParser
 
+/** Identity and capability fields returned by an unauthenticated pre-pairing GET /info. */
+data class ReceiverIdentityInfo(
+    val name: String,
+    val deviceId: String,
+    val model: String,
+    val sourceVersion: String,
+    val features: Long,
+    val statusFlags: Long = 0L
+)
+
 /** The parts of the head unit's GET /info response this sender uses. */
 class ReceiverInfo(
     val name: String,
@@ -73,12 +83,69 @@ class ReceiverInfo(
     companion object {
         const val STREAM_MAIN_SCREEN = 110L
 
+        /**
+         * Parses identity/capability metadata from a pre-authentication GET /info response.
+         * Real CarPlay head units (e.g. BMW/Mini EntryEVO) omit `displays`, `hidDevices`, and
+         * `audioFormats` until after Pair-Verify encrypts the RTSP control channel.
+         */
+        fun parseIdentity(plist: PlistValue?): ReceiverIdentityInfo {
+            val info = requireNotNull(plist as? PlistValue.PDict) { "/info is not a dictionary" }
+            return ReceiverIdentityInfo(
+                name = info.string("name") ?: "CarPlay receiver",
+                deviceId = info.string("deviceID").orEmpty(),
+                model = info.string("model").orEmpty(),
+                sourceVersion = info.string("sourceVersion").orEmpty(),
+                features = info.int("features") ?: 0L,
+                statusFlags = info.int("statusFlags") ?: 0L
+            )
+        }
+
+        /** Compact, safe diagnostic summary of a plist dictionary (keys, scalars, array counts). */
+        fun summarize(plist: PlistValue?): String {
+            val dict = plist as? PlistValue.PDict ?: return plist?.javaClass?.simpleName ?: "null"
+            val parts = mutableListOf<String>()
+            for ((key, value) in dict.entries) {
+                val formatted = when (value) {
+                    is PlistValue.PString -> "'${value.value.take(64)}'"
+                    is PlistValue.PInt -> if (key == "features" || key == "statusFlags") {
+                        "0x${java.lang.Long.toUnsignedString(value.value, 16)}"
+                    } else value.value.toString()
+                    is PlistValue.PBool -> value.value.toString()
+                    is PlistValue.PReal -> value.value.toString()
+                    is PlistValue.PData -> "<${value.bytes.size}B>"
+                    is PlistValue.PArray -> if (key == "displays" || key == "streams") {
+                        value.items.joinToString(prefix = "[", postfix = "]") { item ->
+                            if (item is PlistValue.PDict) {
+                                item.entries.entries.joinToString(prefix = "{", postfix = "}") { (dk, dv) ->
+                                    val dvStr = when (dv) {
+                                        is PlistValue.PString -> dv.value.take(36)
+                                        is PlistValue.PInt -> dv.value.toString()
+                                        is PlistValue.PBool -> dv.value.toString()
+                                        is PlistValue.PReal -> dv.value.toString()
+                                        is PlistValue.PData -> "<${dv.bytes.size}B>"
+                                        is PlistValue.PArray -> "[${dv.items.size}]"
+                                        is PlistValue.PDict -> "{${dv.entries.size}}"
+                                        else -> dv.toString()
+                                    }
+                                    "$dk=$dvStr"
+                                }
+                            } else item.toString()
+                        }
+                    } else "[${value.items.size}]"
+                    is PlistValue.PDict -> "{${value.entries.keys.joinToString(",")}}"
+                    else -> value.toString()
+                }
+                parts += "$key=$formatted"
+            }
+            return parts.joinToString(" ")
+        }
+
         fun parse(plist: PlistValue?): ReceiverInfo {
             val info = requireNotNull(plist as? PlistValue.PDict) { "/info is not a dictionary" }
             val displays = info.array("displays").orEmpty().filterIsInstance<PlistValue.PDict>()
             val main = requireNotNull(
                 displays.firstOrNull { it.int("type") == STREAM_MAIN_SCREEN } ?: displays.firstOrNull()
-            ) { "Head unit reports no display" }
+            ) { "Head unit reports no display (keys=${info.entries.keys.joinToString(",")})" }
 
             val hid = LinkedHashMap<String, HidParsedDescriptor>()
             val rejected = mutableListOf<String>()

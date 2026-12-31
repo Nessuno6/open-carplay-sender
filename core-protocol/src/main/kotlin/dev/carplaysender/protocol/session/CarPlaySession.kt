@@ -123,14 +123,18 @@ class CarPlaySession(
         try {
             val rtsp = RtspClient(control, hostPort(host, port), log)
             onStage(SessionStage.RtspSetup("GET /info"))
-            var info = ReceiverInfo.parse(rtsp.request("GET", "/info").bodyAsPlist())
-            log.info("INFO", "${info.name} (${info.model}, AirPlay ${info.sourceVersion})")
+            val preAuthPlist = rtsp.request("GET", "/info").bodyAsPlist()
+            log.info("INFO", "Pre-auth: ${ReceiverInfo.summarize(preAuthPlist)}")
+            val preInfo = ReceiverInfo.parseIdentity(preAuthPlist)
+            log.info("INFO", "${preInfo.name} (${preInfo.model}, AirPlay ${preInfo.sourceVersion})")
 
-            val keys = authenticate(rtsp, info, expectedKey)
+            val keys = authenticate(rtsp, preInfo, expectedKey)
             rtsp.enableEncryption(HapEncryptedStream(keys.controllerToAccessoryKey, keys.accessoryToControllerKey))
             log.info("CRYPTO", "Control channel encrypted")
             // The first answer came from an unauthenticated peer; only this one may be trusted.
-            info = ReceiverInfo.parse(rtsp.request("GET", "/info").bodyAsPlist())
+            val postAuthPlist = rtsp.request("GET", "/info").bodyAsPlist()
+            log.info("INFO", "Post-auth: ${ReceiverInfo.summarize(postAuthPlist)}")
+            val info = ReceiverInfo.parse(postAuthPlist)
             info.rejectedHidDevices.forEach { log.info("HID", "Unusable input device $it") }
             stream(host, control, rtsp, info, keys.sharedSecret)
         } finally {
@@ -138,7 +142,7 @@ class CarPlaySession(
         }
     }
 
-    private suspend fun authenticate(rtsp: RtspClient, info: ReceiverInfo, expectedKey: ByteArray?): HapSessionKeys {
+    private suspend fun authenticate(rtsp: RtspClient, info: ReceiverIdentityInfo, expectedKey: ByteArray?): HapSessionKeys {
         val storeKey = info.deviceId.ifEmpty { info.name }
         // A key vouched for by a trusted channel replaces an older record, e.g. after a factory reset.
         val stored = pairings.find(storeKey)?.takeIf { expectedKey == null || it.ed25519PublicKey.contentEquals(expectedKey) }
@@ -162,6 +166,7 @@ class CarPlaySession(
         suspend fun step(name: String, body: ByteArray): ByteArray {
             onStage(SessionStage.Pairing(AuthMethod.HAP_PAIR_VERIFY, "Pair-Setup $name"))
             return rtsp.request("POST", "/pair-setup", body = body, contentType = RtspClient.PAIRING).body
+                .also { logTlv("Pair-Setup $name reply", it) }
         }
         val m2 = step("M1", setup.buildM1())
         val m4 = step("M3", setup.processM2AndBuildM3(m2))
@@ -175,6 +180,7 @@ class CarPlaySession(
         suspend fun step(label: String, body: ByteArray): ByteArray? {
             onStage(SessionStage.Pairing(AuthMethod.HAP_PAIR_VERIFY, "Pair-Verify $label"))
             val answer = rtsp.request("POST", "/pair-verify", body = body, contentType = RtspClient.PAIRING).body
+            logTlv("Pair-Verify $label reply", answer)
             return answer.takeIf { Tlv8.decode(it)[Tlv8.TAG_ERROR] == null }
         }
         val m2 = step("M1", verify.buildM1()) ?: return null
@@ -184,6 +190,25 @@ class CarPlaySession(
             throw ReceiverIdentityChangedException(name, e)
         }
         return step("M3", m3)?.let(verify::finishM4)
+    }
+
+    private fun logTlv(label: String, body: ByteArray) {
+        val summary = try {
+            Tlv8.decode(body).entries.joinToString(", ") { (tag, value) ->
+                val hexTag = "0x%02X".format(tag)
+                when {
+                    tag == Tlv8.TAG_STATE && value.size == 1 -> "state=${value[0].toInt() and 0xFF}"
+                    tag == Tlv8.TAG_ERROR && value.size == 1 -> "error=${value[0].toInt() and 0xFF}"
+                    tag == Tlv8.TAG_METHOD && value.size == 1 -> "method=${value[0].toInt() and 0xFF}"
+                    value.size <= 4 -> "$hexTag=${value.joinToString("") { "%02X".format(it) }}"
+                    else -> "$hexTag(${value.size}B)"
+                }
+            }
+        } catch (_: IllegalArgumentException) {
+            val preview = body.copyOf(minOf(body.size, 32)).joinToString(" ") { "%02X".format(it) }
+            "non-TLV8 (${body.size}B): $preview"
+        }
+        log.rx("PAIR", "$label: $summary")
     }
 
     private suspend fun stream(host: String, control: ByteStreamTransport, rtsp: RtspClient, info: ReceiverInfo, secret: ByteArray) {
@@ -199,6 +224,7 @@ class CarPlaySession(
 
                 onStage(SessionStage.RtspSetup("SETUP session"))
                 val setup = rtsp.request("SETUP", sessionPath, sessionParameters(timing.port)).bodyAsPlist() as? PlistValue.PDict
+                log.info("SETUP", "Session: ${ReceiverInfo.summarize(setup)}")
                 try {
                     // Head units end a session by closing or resetting these connections, in any order.
                     val ended = CompletableDeferred<String>()
@@ -223,6 +249,7 @@ class CarPlaySession(
                     onStage(SessionStage.RtspSetup("SETUP screen"))
                     val connectionId = random.nextLong() ushr 1
                     val streams = rtsp.request("SETUP", sessionPath, screenStream(connectionId, info.mainDisplay.uuid)).bodyAsPlist() as? PlistValue.PDict
+                    log.info("SETUP", "Screen: ${ReceiverInfo.summarize(streams)}")
                     val screen = streams?.array("streams").orEmpty().filterIsInstance<PlistValue.PDict>()
                         .firstOrNull { it.int("type") == ReceiverInfo.STREAM_MAIN_SCREEN }
                     val video = VideoStream(

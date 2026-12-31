@@ -53,6 +53,8 @@ class MockReceiver(private val setupCode: String = "3939") : AutoCloseable {
     var micPayloads: List<ByteArray> = emptyList()
     /** When true, accepts RTSP SETUP type=130 (iAP2 over Wi-Fi) and runs a full encrypted iAP2 handshake. */
     @Volatile var acceptIap2Tunnel: Boolean = false
+    /** When true, omits displays/hid/audio from unauthenticated GET /info (matches BMW/Mini EntryEVO). */
+    @Volatile var omitDisplaysBeforeAuth: Boolean = false
     val iap2TunnelAuthenticated = LinkedBlockingQueue<Boolean>()
 
     private val server = ServerSocket(0, 5, InetAddress.getLoopbackAddress())
@@ -103,7 +105,7 @@ class MockReceiver(private val setupCode: String = "3939") : AutoCloseable {
                 val path = "/" + request.uri.substringAfter("://").substringAfter('/')
                 requests.add("${request.method} ${if (request.method in setOf("GET", "POST")) path else ""}".trim() + if (cipher == null) " (clear)" else "")
                 val body = when {
-                    path == "/info" -> BplistEncoder.encode(info())
+                    path == "/info" -> BplistEncoder.encode(info(authenticated = cipher != null))
                     path == "/pair-setup" -> pairing.setup(Tlv8.decode(request.body))
                     path == "/pair-verify" -> pairing.verify(Tlv8.decode(request.body))
                     path == "/command" -> {
@@ -132,24 +134,31 @@ class MockReceiver(private val setupCode: String = "3939") : AutoCloseable {
         }
     }
 
-    private fun info() = PDict(mapOf(
-        "name" to PString("Mock HU"), "deviceID" to PString("AA:BB:CC:00:11:22"), "sourceVersion" to PString("1.0"),
-        "displays" to PArray(listOf(PDict(mapOf(
-            "type" to PInt(110), "uuid" to PString("main"), "widthPixels" to PInt(1280), "heightPixels" to PInt(720),
-            "widthPhysical" to PInt(200), "heightPhysical" to PInt(110), "maxFPS" to PInt(30)
-        )))),
-        "hidDevices" to PArray(listOf(
-            PDict(mapOf("uuid" to PString("2A"), "name" to PString("Knob"), "hidDescriptor" to PData(
-                byteArrayOf(0x05, 0x01, 0x09, 0x38, 0x15, 0x81.toByte(), 0x25, 0x7F, 0x75, 8, 0x95.toByte(), 1, 0x81.toByte(), 6)))),
-            PDict(mapOf("uuid" to PString("2b"), "name" to PString("Broken"), "hidDescriptor" to PData(byteArrayOf(0x26))))
-        )),
-        "audioFormats" to PArray(listOf(
-            PDict(mapOf("type" to PInt(100), "audioType" to PString("speechRecognition"), "audioOutputFormats" to PInt(0x70004154), "audioInputFormats" to PInt(0x70004154))),
-            PDict(mapOf("type" to PInt(100), "audioType" to PString("telephony"), "audioOutputFormats" to PInt(0x70004154), "audioInputFormats" to PInt(0x70004154))),
-            PDict(mapOf("type" to PInt(101), "audioType" to PString("default"), "audioOutputFormats" to PInt(0x7000C3FC))),
-            PDict(mapOf("type" to PInt(102), "audioType" to PString("media"), "audioOutputFormats" to PInt(0x800000)))
-        ))
-    ))
+    private fun info(authenticated: Boolean): PDict {
+        val base = linkedMapOf<String, PlistValue>(
+            "name" to PString("Mock HU"),
+            "deviceID" to PString("AA:BB:CC:00:11:22"),
+            "sourceVersion" to PString("1.0")
+        )
+        if (authenticated || !omitDisplaysBeforeAuth) {
+            base["displays"] = PArray(listOf(PDict(mapOf(
+                "type" to PInt(110), "uuid" to PString("main"), "widthPixels" to PInt(1280), "heightPixels" to PInt(720),
+                "widthPhysical" to PInt(200), "heightPhysical" to PInt(110), "maxFPS" to PInt(30)
+            ))))
+            base["hidDevices"] = PArray(listOf(
+                PDict(mapOf("uuid" to PString("2A"), "name" to PString("Knob"), "hidDescriptor" to PData(
+                    byteArrayOf(0x05, 0x01, 0x09, 0x38, 0x15, 0x81.toByte(), 0x25, 0x7F, 0x75, 8, 0x95.toByte(), 1, 0x81.toByte(), 6)))),
+                PDict(mapOf("uuid" to PString("2b"), "name" to PString("Broken"), "hidDescriptor" to PData(byteArrayOf(0x26))))
+            ))
+            base["audioFormats"] = PArray(listOf(
+                PDict(mapOf("type" to PInt(100), "audioType" to PString("speechRecognition"), "audioOutputFormats" to PInt(0x70004154), "audioInputFormats" to PInt(0x70004154))),
+                PDict(mapOf("type" to PInt(100), "audioType" to PString("telephony"), "audioOutputFormats" to PInt(0x70004154), "audioInputFormats" to PInt(0x70004154))),
+                PDict(mapOf("type" to PInt(101), "audioType" to PString("default"), "audioOutputFormats" to PInt(0x7000C3FC))),
+                PDict(mapOf("type" to PInt(102), "audioType" to PString("media"), "audioOutputFormats" to PInt(0x800000)))
+            ))
+        }
+        return PDict(base)
+    }
 
     private fun setup(socket: Socket, request: RtspRequest): PDict {
         val body = BplistDecoder.decode(request.body) as PDict
