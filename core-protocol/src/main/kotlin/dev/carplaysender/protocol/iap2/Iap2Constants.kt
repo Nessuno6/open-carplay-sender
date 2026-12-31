@@ -3,6 +3,10 @@ package dev.carplaysender.protocol.iap2
 object Iap2Constants {
     /** RFCOMM service exposed by the device (phone): this app registers and listens on it. */
     const val UUID_IAP2_DEVICE = "00000000-deca-fade-deca-deafdecacafe"
+    /** CarPlay device capability UUID advertised in iPhone Bluetooth SDP / EIR (checked by BMW/Mini NBT Evo). */
+    const val UUID_CARPLAY_DEVICE = "2d8d2466-e14d-451c-88bc-7301abea291a"
+    /** Secondary iAP2 v2 service UUID advertised alongside Wireless iAP on iOS. */
+    const val UUID_IAP2_V2_DEVICE = "02030302-1d19-415f-86f2-22a2106a0a77"
     /** RFCOMM service exposed by the accessory (head unit): this app dials it. */
     const val UUID_IAP2_ACCESSORY = "00000000-deca-fade-deca-deafdecacaff"
 
