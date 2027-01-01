@@ -1,5 +1,6 @@
 package dev.carplaysender.app
 
+import kotlinx.coroutines.CancellationException
 import dev.carplaysender.launcher.CarKeyboard
 import android.widget.Toast
 import android.os.SystemClock
@@ -811,6 +812,8 @@ class AppsCarScreen(
     private suspend fun attempt(what: String, block: suspend () -> Unit) {
         try {
             block()
+        } catch (e: CancellationException) { // is an IllegalStateException too
+            throw e
         } catch (e: IllegalStateException) { // reported by the service
             log("Could not $what: ${e.message}")
         } catch (e: RemoteException) {

@@ -198,6 +198,8 @@ class CarAudioController(
         var stream: ActiveAudioStream? = null
         var encoder: AudioFrameEncoder? = null
         var lastAudibleMs = 0L
+        /** Chunks that piled up while the stream opened. They make all that follows late. */
+        var behind = 0
 
         try {
             ParcelFileDescriptor.AutoCloseInputStream(pfd).use { input ->
@@ -231,6 +233,10 @@ class CarAudioController(
                         } ?: continue
                         stream = opened
                         encoder = AudioFrameEncoder(fmt) { frame -> opened.downlink.submitFrame(frame) }
+                        behind = input.available() / chunkBytes
+                    } else if (!audible && behind > 0) {
+                        behind-- // catches up where nobody hears it
+                        continue
                     }
 
                     encoder?.encode(buf, 0, read)
@@ -290,7 +296,7 @@ class CarAudioController(
                     if (stream == null) {
                         if (!audible) continue
                         val opened = openStreamSafely(
-                            AudioStreamRequest(choice.type, choice.audioType, fmt, audioLatencyMs = VOICE_LATENCY_MS)
+                            AudioStreamRequest(choice.type, choice.audioType, fmt, audioLatencyMs = PROMPT_LATENCY_MS)
                         ) ?: continue
                         stream = opened
                         encoder = AudioFrameEncoder(fmt) { frame -> opened.downlink.submitFrame(frame) }
@@ -322,12 +328,12 @@ class CarAudioController(
     private inner class VoiceLink(private val svc: ICarDisplayService, private val micUid: Int?) {
         lateinit var format: AudioFormatSpec
         lateinit var stream: ActiveAudioStream
-        val hasMic get() = micOut != null
+        /** The car was asked for its microphone. */
+        val hasMic get() = decoder != null
         @Volatile var micFrames = 0
             private set
         val unusablePackets get() = if (::stream.isInitialized) stream.uplink?.invalidPackets ?: 0 else 0
         @Volatile private var micOut: ParcelFileDescriptor.AutoCloseOutputStream? = null
-        private var micRate = 0
         private var decoder: AudioFrameDecoder? = null
 
         /**
@@ -360,24 +366,25 @@ class CarAudioController(
 
         private fun prepareMic(format: AudioFormatSpec): AudioFrameDecoder? = try {
             decoder?.close()
-            AudioFrameDecoder(format) { pcm -> runCatching { micOut?.write(pcm) } }.also {
-                decoder = it
-                if (it.outputSampleRate != micRate) {
-                    runCatching { micOut?.close() }
-                    micOut = svc.openMicInjection(micUid!!, it.outputSampleRate, 1)?.let { pipe -> ParcelFileDescriptor.AutoCloseOutputStream(pipe) }
-                    micRate = it.outputSampleRate
-                }
-            }.takeIf { micOut != null }
+            AudioFrameDecoder(format) { pcm -> runCatching { micOut?.write(pcm) } }.also { decoder = it }
         } catch (e: Exception) {
-            log("Could not open car mic injection: ${e.message}")
+            log("Could not read the car's microphone: ${e.message}")
+            decoder = null
             null
         }
 
-        /** Lets the assistant listen through the phone's own microphone. */
-        fun usePhoneMic() {
-            runCatching { micOut?.close() }
-            micOut = null
-            runCatching { svc.closeMicInjection() }
+        /**
+         * Gives the app the car's microphone instead of the phone's. Only once the car's sound arrives: taking
+         * it away again right before an assistant starts seems to keep that from listening.
+         */
+        fun useCarMic() {
+            val rate = decoder?.outputSampleRate ?: return
+            micOut = try {
+                svc.openMicInjection(micUid!!, rate, 1)?.let { ParcelFileDescriptor.AutoCloseOutputStream(it) }
+            } catch (e: Exception) {
+                log("Could not open car mic injection: ${e.message}")
+                null
+            }
         }
 
         suspend fun close() {
@@ -447,10 +454,8 @@ class CarAudioController(
                 val now = System.currentTimeMillis()
                 // The assistant waits for this, so that it hears one microphone from its first word on.
                 if (!ready.isCompleted && (link.micFrames > 0 || !link.hasMic || now - openedMs >= CAR_MIC_WAIT_MS)) {
-                    if (link.hasMic && link.micFrames == 0) {
-                        log("The car sends no microphone sound; using the phone's microphone")
-                        link.usePhoneMic()
-                    }
+                    if (link.micFrames > 0) link.useCarMic()
+                    else if (link.hasMic) log("No usable sound from the car's microphone; using the phone's")
                     startMs = now
                     turn = AssistantTurn(now)
                     ready.complete(Unit)
@@ -573,12 +578,17 @@ class CarAudioController(
                 )
             }
             log("VoIP call audio active (${fmt.codec}@${fmt.sampleRate}Hz)")
+            var carMic = false
 
             val buf = ByteArray(fmt.samplesPerPacket * fmt.channels * 2)
             ParcelFileDescriptor.AutoCloseInputStream(downlinkPfd).use { input ->
                 while (scope.isActive && !closed && audioManager.mode == AudioManager.MODE_IN_COMMUNICATION) {
                     val read = readFully(input, buf)
                     if (read <= 0) break
+                    if (!carMic && link.micFrames > 0) {
+                        carMic = true
+                        link.useCarMic()
+                    }
                     encoder.encode(buf, 0, read)
                 }
             }
@@ -674,7 +684,9 @@ class CarAudioController(
         const val VOCODER_INFO = "vocoderInfo"
         const val VOCODER_RATE = 16_000
 
-        const val MEDIA_LATENCY_MS = 1000
+        /** How much music the car keeps in reserve. It asked for a second before, and all sound was that late. */
+        const val MEDIA_LATENCY_MS = 250
+        const val PROMPT_LATENCY_MS = 120
         const val VOICE_LATENCY_MS = 240
         const val MEDIA_IDLE_TEARDOWN_MS = 2_500L
         const val PROMPT_TAIL_MS = 600L

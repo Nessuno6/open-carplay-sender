@@ -83,33 +83,41 @@ object AudioPacketCodec {
         return out
     }
 
+    /** The clear part of a packet; the rest starts at [end]. */
+    class Header(val payloadType: Int, val sequence: Int, val timestamp: Int, val ssrc: Int, val end: Int) {
+        fun opened(payload: ByteArray, counter: Long = 0) = OpenedAudioPacket(payloadType, sequence, timestamp, ssrc, counter, payload)
+    }
+
+    /** Null if this is no RTP packet or it ends before its header does. */
+    fun readHeader(packet: ByteArray, length: Int = packet.size): Header? {
+        if (length < RTP_HEADER_BYTES || length > packet.size) return null
+        val header = ByteBuffer.wrap(packet, 0, RTP_HEADER_BYTES).order(ByteOrder.BIG_ENDIAN)
+        val flags = header.get().toInt()
+        if (flags and 0xC0 != 0x80) return null
+        val payloadType = header.get().toInt() and 0x7F
+        val sequence = header.short.toInt() and 0xFFFF
+        var end = RTP_HEADER_BYTES + (flags and 0x0F) * 4
+        if (flags and 0x10 != 0) {
+            if (end + 4 > length) return null
+            val words = ((packet[end + 2].toInt() and 0xFF) shl 8) or (packet[end + 3].toInt() and 0xFF)
+            end += 4 + words * 4
+        }
+        return if (end > length) null else Header(payloadType, sequence, header.int, header.int, end)
+    }
+
     /** Throws [IllegalArgumentException] if the datagram is too short or fails authentication. */
     fun open(key32: ByteArray, packet: ByteArray, length: Int = packet.size): OpenedAudioPacket {
         require(length >= OVERHEAD_BYTES && length <= packet.size) {
             "Audio packet too short: $length bytes (min $OVERHEAD_BYTES)"
         }
-        val header = ByteBuffer.wrap(packet, 0, RTP_HEADER_BYTES).order(ByteOrder.BIG_ENDIAN)
-        val flags = header.get().toInt()
-        val payloadType = header.get().toInt() and 0x7F
-        val sequence = header.short.toInt() and 0xFFFF
-        val timestamp = header.int
-        val ssrc = header.int
-
+        val header = requireNotNull(readHeader(packet, length)) { "Not an audio packet" }
         val counterOffset = length - COUNTER_BYTES
+        require(header.end + TAG_BYTES <= counterOffset) { "Audio packet header too long" }
         val nonce = ByteArray(12)
         System.arraycopy(packet, counterOffset, nonce, 4, COUNTER_BYTES)
         val counter = ByteBuffer.wrap(packet, counterOffset, COUNTER_BYTES).order(ByteOrder.LITTLE_ENDIAN).long
-
-        var start = RTP_HEADER_BYTES + (flags and 0x0F) * 4
-        if (flags and 0x10 != 0 && start + 4 <= counterOffset) {
-            val words = ((packet[start + 2].toInt() and 0xFF) shl 8) or (packet[start + 3].toInt() and 0xFF)
-            start += 4 + words * 4
-        }
-        require(start + TAG_BYTES <= counterOffset) { "Audio packet header too long" }
         val aad = packet.copyOfRange(4, RTP_HEADER_BYTES)
-        val ciphertextWithTag = packet.copyOfRange(start, counterOffset)
-        val plaintext = CryptoPrimitives.chacha20Poly1305Decrypt(key32, nonce, ciphertextWithTag, aad)
-        return OpenedAudioPacket(payloadType, sequence, timestamp, ssrc, counter, plaintext)
+        return header.opened(CryptoPrimitives.chacha20Poly1305Decrypt(key32, nonce, packet.copyOfRange(header.end, counterOffset), aad), counter)
     }
 
     /** Swaps every adjacent byte pair for 16-bit PCM little-endian <-> big-endian conversion. */

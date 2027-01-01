@@ -347,8 +347,8 @@ Each kind of sound has its own stream, opened with SETUP when it starts and clos
 
 | Type | `audioType` | Carries | `audioLatencyMs` |
 |---|---|---|---|
-| 102 | `media` | Music and other media | 1000 |
-| 101 | `default` | Navigation prompts, notifications | 240 |
+| 102 | `media` | Music and other media | 250 |
+| 101 | `default` | Navigation prompts, notifications | 120 |
 | 100 | `speechRecognition` | Assistant, with the car's microphone | 240 |
 | 100 | `telephony` | Internet calls, with the car's microphone | 240 |
 
@@ -399,7 +399,9 @@ If the car gave a `controlPort`, the app also sends it a 20-byte timing packet o
 
 The car sends microphone packets to the port the phone named. The app uses one port for both directions, like an iPhone, so a car that answers where the sound comes from is heard too. Packets are recognised by the car's address and by decrypting correctly, not by their source port. Some receivers start recording only after the first packet from the phone, so the app starts sending a very quiet signal at once. Speech asks for Opus at 24 kHz first, as an iPhone does for Siri.
 
-If no packet arrives within a second, the assistant gets the phone's own microphone instead. A Mini (EntryEVO) opened the speech stream at 48 kHz in four of four tries, but no usable microphone packet arrived while the app used two ports. Whether one port or 24 kHz changes that is **not known yet**.
+If no packet can be read within a second, the assistant gets the phone's own microphone instead.
+
+A Mini (EntryEVO) sends 50 packets a second as soon as the stream opens, from its own `dataPort` and with a timestamp and SSRC of 0 in the first one. They **do not open** the usual way. `MicrophoneOpener` therefore also tries other keys, signed parts and nonces, and recognises Opus that is not encrypted. If none fits, the log describes the packets. Which one a Mini uses is **not known yet**.
 
 Status: **Tested** for AAC-LC media, Opus prompts and the assistant with microphone. Internet calls are implemented, but the repository has no record of a test. [car-audio-research.md](car-audio-research.md) has the detailed notes and sources.
 

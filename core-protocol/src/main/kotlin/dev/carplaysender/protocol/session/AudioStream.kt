@@ -104,7 +104,7 @@ class AudioDownlinkStream(
 class AudioUplinkStream(
     private val transport: DatagramTransport,
     private val peerHost: String,
-    private val key: ByteArray,
+    private val opener: MicrophoneOpener,
     val format: AudioFormatSpec,
     private val log: (String) -> Unit = {},
     private val onFrame: (OpenedAudioPacket) -> Unit
@@ -120,11 +120,7 @@ class AudioUplinkStream(
         try {
             while (true) {
                 val packet = transport.receive(buffer)
-                val opened = if (packet.host != peerHost) null else try {
-                    AudioPacketCodec.open(key, buffer, packet.length)
-                } catch (_: IllegalArgumentException) {
-                    null
-                }
+                val opened = if (packet.host != peerHost) null else opener.open(buffer, packet.length)
                 if (opened == null) {
                     if (invalidPackets++ == 0L) log(describe(buffer, packet))
                     continue

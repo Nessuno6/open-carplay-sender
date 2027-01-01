@@ -415,6 +415,7 @@ class CarPlaySession(
                     }
                     info.rejectedHidDevices.forEach { log.info("HID", "Unusable input device $it") }
                     log.info("INFO", "Audio formats: ${info.describeAudio()}")
+                    log.info("INFO", "Audio delays: ${info.describeLatencies()}")
                     // Some cars, such as a Mini, say this only here and send setNightMode when it changes.
                     ReceiverInfo.nightMode(mergedInfoPlist)?.let { night ->
                         log.info("INFO", "Night mode: $night")
@@ -749,6 +750,8 @@ class CarPlaySession(
     ) : SessionControl {
         private val mutex = Mutex()
         private val activeStreams = ConcurrentHashMap<Long, Pair<ActiveAudioStream, List<Job>>>()
+        /** Newest first. */
+        private val earlierIds = ArrayDeque<Long>()
 
         fun closeAll() {
             for ((_, pair) in activeStreams) {
@@ -797,7 +800,7 @@ class CarPlaySession(
                     AudioUplinkStream(
                         transport = micUdp,
                         peerHost = host,
-                        key = SessionKeys.mediaInput(secret, connectionId),
+                        opener = MicrophoneOpener(secret, connectionId, earlierIds.toList(), request.format.codec) { log.info("AUDIO", it) },
                         format = request.format,
                         log = { log.info("AUDIO", it) },
                         onFrame = onMicFrame
@@ -809,6 +812,8 @@ class CarPlaySession(
                 }
                 val active = ActiveAudioStream(request.type, request.audioType, request.format, connectionId, downlink, uplink)
                 activeStreams[connectionId] = active to jobs
+                earlierIds.addFirst(connectionId)
+                if (earlierIds.size > EARLIER_STREAMS) earlierIds.removeLast()
                 log.info("AUDIO", "Stream type=${request.type} (${request.audioType}) ready -> UDP $host:$dataPort" +
                     (uplink?.let { ", mic <- :${it.localPort}" } ?: ""))
                 active
@@ -937,6 +942,7 @@ class CarPlaySession(
         const val UDP_KEEPALIVE_MS = 5_000L
         const val FEEDBACK_TIMEOUT_MS = 20_000L
         const val TEARDOWN_MS = 1_000L
+        const val EARLIER_STREAMS = 4
         val FALLBACK_DISPLAY = DisplayConfig(
             uuid = "",
             widthPixels = 800,

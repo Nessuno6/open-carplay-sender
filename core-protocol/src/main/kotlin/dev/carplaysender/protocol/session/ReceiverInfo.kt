@@ -79,6 +79,10 @@ class ReceiverInfo(
         return emptyList()
     }
 
+    /** How long the car says its sound takes, for the log. */
+    fun describeLatencies(): String =
+        audioLatencies.joinToString { "${it.type}/${it.audioType ?: "any"} out=${it.outputLatencyMicros / 1000} ms in=${it.inputLatencyMicros / 1000} ms" }.ifEmpty { "none" }
+
     /** What the car offers, for the log. */
     fun describeAudio(): String = audioFormats.joinToString { "${it.type}/${it.audioType} out=0x%x in=0x%x".format(it.outputFormats, it.inputFormats) }.ifEmpty { "none" }
 

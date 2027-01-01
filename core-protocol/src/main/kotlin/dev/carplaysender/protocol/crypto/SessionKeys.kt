@@ -9,18 +9,17 @@ object SessionKeys {
     )
 
     /** Key for media this side sends on the stream set up with [streamConnectionId]. */
-    fun mediaOutput(sharedSecret: ByteArray, streamConnectionId: Long): ByteArray = derive(
-        sharedSecret,
-        "DataStream-Salt" + java.lang.Long.toUnsignedString(streamConnectionId),
-        "DataStream-Output-Encryption-Key"
-    )
+    fun mediaOutput(sharedSecret: ByteArray, streamConnectionId: Long): ByteArray =
+        dataStream(sharedSecret, java.lang.Long.toUnsignedString(streamConnectionId), OUTPUT)
 
     /** Key for microphone audio the head unit sends on the stream set up with [streamConnectionId]. */
-    fun mediaInput(sharedSecret: ByteArray, streamConnectionId: Long): ByteArray = derive(
-        sharedSecret,
-        "DataStream-Salt" + java.lang.Long.toUnsignedString(streamConnectionId),
-        "DataStream-Input-Encryption-Key"
-    )
+    fun mediaInput(sharedSecret: ByteArray, streamConnectionId: Long): ByteArray =
+        dataStream(sharedSecret, java.lang.Long.toUnsignedString(streamConnectionId), INPUT)
+
+    internal const val OUTPUT = "DataStream-Output-Encryption-Key"
+    internal const val INPUT = "DataStream-Input-Encryption-Key"
+
+    internal fun dataStream(sharedSecret: ByteArray, streamId: String, info: String): ByteArray = derive(sharedSecret, "DataStream-Salt$streamId", info)
 
     private fun derive(secret: ByteArray, salt: String, info: String) =
         CryptoPrimitives.hkdfSha512(secret, salt.toByteArray(), info.toByteArray(), 32)
