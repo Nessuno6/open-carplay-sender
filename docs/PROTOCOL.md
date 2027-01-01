@@ -10,7 +10,7 @@ It is **not** an official specification. Apple shares its CarPlay and accessory 
 |---|---|
 | **Tested** | Used in working sessions against DiPlay, an open-source receiver running on a tablet |
 | **Unit-tested** | Only exercised against the mock receiver in `core-protocol/src/test` |
-| **Car-specific** | Added for a BMW or Mini head unit. The repository has no record of a complete session in a car yet |
+| **Car-specific** | Added for a BMW or Mini head unit. [Section 15](#15-bmw-and-mini-differences) says what a real Mini has confirmed |
 | **Assumed** | Our best understanding, without confirmation |
 
 Contents: [Overview](#1-overview) · [Bluetooth](#2-bluetooth-and-iap2) · [Wi-Fi](#3-joining-the-cars-wi-fi) · [Finding the receiver](#4-finding-the-airplay-service) · [Control connection](#5-the-control-connection) · [Pairing](#6-pairing) · [Encryption](#7-encryption) · [Session setup](#8-session-setup) · [Video](#9-video) · [Audio](#10-audio) · [Commands](#11-commands-and-ownership) · [Input](#12-touch-knob-and-buttons) · [iAP2 over Wi-Fi](#13-iap2-after-the-wi-fi-handover) · [Keeping alive](#14-keeping-the-session-alive-and-ending-it) · [BMW and Mini](#15-bmw-and-mini-differences) · [Not implemented](#16-not-implemented-or-unknown) · [Code map](#17-where-to-find-it-in-the-code)
@@ -404,9 +404,9 @@ Commands are `POST /command` with a plist `{type, params}`. The phone sends them
 | `hidSendReport` | Input. Holds the device's `uuid` and a `hidReport` |
 | `forceKeyFrame` | Send a keyframe now |
 | `setNightMode` | `nightMode` is true or false. Only the fallback dashboard changes |
-| `requestSiri` | Voice button: `siriAction` 2 pressed, 3 released |
+| `requestSiri` | Voice button: `siriAction` 1 touched, 2 held, 3 released. The app starts the assistant on 2. A Mini sends only 1 and 3 for a short press, which starts the car's own voice control |
 | `changeModes` | The car wants the screen or sound, or gives it back |
-| `requestUI` | Open an app by `url`, such as `maps:`. Only logged |
+| `requestUI` | One of the car's own buttons: show the app for `url`, such as `mobilephone:` or `maps:`. Needs Shizuku |
 | `iAPSendMessage` | iAP2 data, see [section 13](#13-iap2-after-the-wi-fi-handover) |
 
 | From the phone | Meaning |
@@ -477,7 +477,17 @@ After a failure, Bluetooth sessions are retried after 2 seconds. A car that pres
 
 ## 15. BMW and Mini differences
 
-These are the places where BMW and Mini head units (NBT Evo, EntryNav2, EntryEVO) are known or expected to differ. All are **Car-specific**. Most are also unit-tested.
+These are the places where BMW and Mini head units (NBT Evo, EntryNav2, EntryEVO) are known or expected to differ. Most are also unit-tested.
+
+**Seen in a real car.** With beta.20, a Mini F60 with an EntryEVO unit (AirPlay 280.33.8, 1180x480 screen) connected over Bluetooth and Wi-Fi, verified an existing pairing, showed the launcher and accepted the music stream. In that log:
+
+- The car never sent `0x4301` or a `_carplay-ctrl._tcp` invitation. The app found it through mDNS.
+- `/info` listed the display and input devices only after the session SETUP.
+- The car refused iAP2 on stream type 130 and used `iAPSendMessage` instead. It closed the Bluetooth link once that worked.
+- It named no `keepAlivePort`.
+- The first connection was closed by the car after about 12 seconds on a slow Wi-Fi start. The automatic retry worked.
+
+Prompts, the assistant through the car's microphone and input in the car are not confirmed yet.
 
 | Behaviour | What the app does |
 |---|---|
@@ -502,7 +512,7 @@ If you try the app in one of these cars, a log from **Settings → Diagnostics �
 - **AAC-ELD** audio. A car offering only that for voice gets no voice stream.
 - **Buffered audio** (stream type 103) and **audio retransmission**.
 - **H.265** video.
-- **Opening apps** on `requestUI`, and sending turn-by-turn state.
+- **Turn-by-turn state**, which cars can show in their instruments.
 - **IPv6** addresses from `0x4301` or mDNS are skipped.
 - Whether real cars need timing packets on the audio `controlPort`, and which RTP payload type and SSRC they expect.
 - Whether cars expect `changeModes` to be answered in the event reply instead of with `modesChanged`.

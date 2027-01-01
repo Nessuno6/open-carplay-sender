@@ -59,7 +59,23 @@ class SenderStore(context: Context) : PairingStore {
     }
 
     fun forgetHeadUnits() {
-        prefs.edit().apply { prefs.all.keys.filter { it.startsWith("unit.") }.forEach(::remove) }.apply()
+        prefs.edit().apply { prefs.all.keys.filter { it.startsWith("unit.") }.forEach(::remove) }
+            .putStringSet("known_cars", emptySet()).apply()
+    }
+
+    /** Start CarPlay by itself when one of [knownCars] connects over Bluetooth. */
+    var autoConnect: Boolean
+        get() = prefs.getBoolean("auto_connect", true)
+        set(value) { prefs.edit().putBoolean("auto_connect", value).apply() }
+
+    /** Bluetooth addresses of cars that have run a CarPlay session. */
+    val knownCars: Set<String>
+        get() = prefs.getStringSet("known_cars", null)?.toSet()
+            // Before this list existed, only the last car was remembered.
+            ?: setOfNotNull(lastConnectedVehicle?.takeIf { it.kind == LastConnectedVehicle.Kind.BLUETOOTH }?.addressOrHost)
+
+    fun addKnownCar(address: String) {
+        prefs.edit().putStringSet("known_cars", knownCars + address).apply()
     }
 
     /** When true, wait for the car to open the Bluetooth link instead of dialling out. */

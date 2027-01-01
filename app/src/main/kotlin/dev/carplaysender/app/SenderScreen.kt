@@ -116,6 +116,8 @@ fun SenderScreen(
     onCopyLog: () -> Unit,
     onShareLogs: () -> Unit,
     onClearLogs: () -> Unit,
+    autoConnect: Boolean,
+    onAutoConnect: (Boolean) -> Unit,
     saveLogs: Boolean,
     onSaveLogs: (Boolean) -> Unit,
     onReportProblem: () -> Unit
@@ -306,6 +308,22 @@ fun SenderScreen(
         item(key = "settings-connection") {
             OneUiSectionLabel("Connection")
             OneUiCardGroup {
+                OneUiListRow(
+                    "Connect automatically",
+                    summary = "Start CarPlay when a car you have used before connects over Bluetooth",
+                    showDivider = true,
+                    trailing = {
+                        Switch(
+                            checked = autoConnect,
+                            onCheckedChange = onAutoConnect,
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.White,
+                                checkedTrackColor = OneUi.colors.accent
+                            )
+                        )
+                    },
+                    onClick = { onAutoConnect(!autoConnect) }
+                )
                 OneUiListRow(
                     "Wait for car to connect",
                     summary = "Listen only over Bluetooth; recommended for BMW and Mini",

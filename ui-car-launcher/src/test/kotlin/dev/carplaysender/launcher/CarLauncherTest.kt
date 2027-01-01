@@ -81,4 +81,17 @@ class CarLauncherTest {
         assertEquals(others.toList(), pinned(*others))
         assertEquals(emptyList<String>(), pinned("unrelated"))
     }
+
+    @Test
+    fun `the car's own buttons open the matching app`() {
+        val packages = listOf("com.samsung.android.dialer", "com.samsung.android.messaging", "map", "music")
+        val catalog = AppCatalog(packages.map { CarApp(it, it, "", Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888).asImageBitmap()) }, setOf("map"), setOf("music"))
+        fun opened(url: String) = catalog.appFor(url, CarSettings())?.packageName
+        assertEquals("com.samsung.android.dialer", opened("mobilephone:"))
+        assertEquals("com.samsung.android.messaging", opened("messages:"))
+        assertEquals("map", opened("maps:"))
+        assertEquals("music", opened("nowplaying:"))
+        assertEquals(null, opened("unknown:"))
+        assertEquals(null, opened(""))
+    }
 }

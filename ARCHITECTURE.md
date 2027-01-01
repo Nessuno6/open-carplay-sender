@@ -102,7 +102,7 @@ Not reproducible: Samsung's brief ("Now Brief") and other private services have 
 | 3 | Shizuku virtual display proof of concept, previewed on the phone | Done |
 | 4 | Feed the Shizuku display into the CarPlay encoder; `ui-car-launcher` with dock, switcher, split screen and knob focus; automatic fallback | Done, tested against DiPlay on a tablet |
 | 5 | Audio: media, navigation prompts, microphone/assistant, VoIP readiness | Done, tested against DiPlay on a tablet (media AAC-LC, Maps prompts Opus, Gemini mic via `r_submix`) |
-| 6 | Real head units: Mini/BMW NBT Evo & EntryNav2 protocol gaps, pairing mode, iAP2 over Wi-Fi | Implemented and unit-tested, and adjusted to EntryEVO behaviour in beta.15 to beta.18. No complete session in a car is recorded yet. Legacy MFi-SAP is still unbuilt, if older units need it |
+| 6 | Real head units: Mini/BMW NBT Evo & EntryNav2 protocol gaps, pairing mode, iAP2 over Wi-Fi | Implemented and unit-tested, and adjusted to EntryEVO behaviour in beta.15 to beta.18. Picture and music stream confirmed in a Mini F60 (EntryEVO) with beta.20. Legacy MFi-SAP is still unbuilt, if older units need it |
 
 ## Car audio (`CarAudioController` & `CarAudioBridge`)
 
@@ -116,7 +116,7 @@ Audio uses AirPlay RTP/ChaCha20-Poly1305 encrypted streams negotiated per channe
 
 ## Mini Countryman (F60) and related BMW head units
 
-Implemented from research and adjusted to how an EntryEVO unit behaves. The repository has no record of a complete session in a car yet. Another Android sender works on a 2019 BMW with the same head unit family (NBT Evo), so it is realistic. The phone needs no Apple certificate; the car proves itself.
+Implemented from research and adjusted to how an EntryEVO unit behaves. A Mini F60 with EntryEVO connects, shows the launcher and accepts the music stream (beta.20); the details are in the protocol document. The phone needs no Apple certificate; the car proves itself.
 
 The differences in the protocol are listed in [docs/PROTOCOL.md](docs/PROTOCOL.md#15-bmw-and-mini-differences). How the app handles them:
 
@@ -138,4 +138,5 @@ The differences in the protocol are listed in [docs/PROTOCOL.md](docs/PROTOCOL.m
 - **Tap-to-swap split handle**: Tapping `SplitHandleActivity` raises it above both live split apps (`setFocusedTask` + `resizeTask`) and displays a centered One UI swap pill (`⇄`) overlaying both panes; tapping outside dismisses cleanly and dragging continues to resize/close panes.
 - **Voice/Gemini audio smoothness**: Cached UDP `InetAddress` resolution, phase-continuous inaudible keep-alive, hardware-clock-paced forwarding from `runPromptLoop`, non-blocking `SPEECH_SPEAKING` mode transitions, start-chime filtering, and `VOICE_LATENCY_MS = 240` for Wi-Fi Direct jitter resilience.
 - **In-app beta auto-updater**: `AppUpdater` + `UpdateCheckWorker` check GitHub Releases (`/releases?per_page=10`, supporting beta prerelease tags) every 24 hours and on demand, post background notifications, and download + launch the APK installer via `FileProvider`.
+- **Automatic start**: `AutoConnectReceiver` reacts to a known car's Bluetooth connection and starts `SenderService`, which publishes the CarPlay services. Cars close Bluetooth once CarPlay runs, so that is not taken as the car leaving; an automatic session ends after three minutes without a picture instead.
 - **Problem reports** (beta.21): `DiagnosticLogStore` keeps session and crash logs unless *Save logs* is off. `LogRedactor` removes names, addresses and keys from every copied, shared or reported log, and `ProblemReport` opens a prefilled GitHub issue. A new log line that prints a name needs a matching pattern in `LogRedactor`.

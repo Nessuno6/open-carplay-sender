@@ -81,7 +81,7 @@ interface SessionDelegate {
     fun onHidEvent(event: HidInputEvent)
     fun onKeyFrameRequested()
     fun onNightMode(night: Boolean)
-    /** Car assistant button (requestSiri); action 2 = pressed, 3 = released. */
+    /** Car assistant button (requestSiri); action 1 = touched, 2 = held, so start listening, 3 = released. */
     fun onSiriRequest(action: Int) {}
     /** Car requested screen or audio ownership transfer (changeModes). */
     fun onChangeModes(request: ModeChangeRequest) {}

@@ -86,11 +86,13 @@ class SenderController(
     private val _stage = MutableStateFlow<SessionStage>(SessionStage.Idle)
     private val _log = MutableStateFlow<List<ProtocolLogEntry>>(diagnostics?.loadRecentEntries().orEmpty())
     private val _listenOnlyBluetooth = MutableStateFlow(store.listenOnlyBluetooth)
+    private val _autoConnect = MutableStateFlow(store.autoConnect)
     private val _phoneBluetoothAddress = MutableStateFlow(store.phoneBluetoothAddress)
     private val _lastVehicle = MutableStateFlow(store.lastConnectedVehicle)
     val stage: StateFlow<SessionStage> = _stage.asStateFlow()
     val log: StateFlow<List<ProtocolLogEntry>> = _log.asStateFlow()
     val listenOnlyBluetooth: StateFlow<Boolean> = _listenOnlyBluetooth.asStateFlow()
+    val autoConnect: StateFlow<Boolean> = _autoConnect.asStateFlow()
     val phoneBluetoothAddress: StateFlow<String?> = _phoneBluetoothAddress.asStateFlow()
     val lastVehicle: StateFlow<LastConnectedVehicle?> = _lastVehicle.asStateFlow()
     val target = MutableStateFlow<Target?>(null)
@@ -217,7 +219,18 @@ class SenderController(
         protocolLog.info("PAIR", "Forgot all paired head units")
     }
 
+    fun setAutoConnect(enabled: Boolean) {
+        store.autoConnect = enabled
+        _autoConnect.value = enabled
+    }
+
+    /** True if the device that just connected is a car to start CarPlay with, and nothing is running yet. */
+    fun shouldAutoConnect(address: String): Boolean = store.autoConnect && target.value == null && address in store.knownCars
+
+    fun logAutoConnect(text: String) = protocolLog.info("AUTO", text)
+
     private fun rememberVehicle(vehicle: LastConnectedVehicle) {
+        if (vehicle.kind == LastConnectedVehicle.Kind.BLUETOOTH) store.addKnownCar(vehicle.addressOrHost)
         store.lastConnectedVehicle = vehicle
         _lastVehicle.value = vehicle
     }
@@ -665,6 +678,10 @@ class SenderController(
                 val apps = source as? AppsCarScreen
                 if (apps != null) apps.talkToAssistant() else audio?.startAssistantAudio()
             }
+        }
+
+        override fun onRequestUi(url: String) {
+            (source as? AppsCarScreen)?.openForCar(url)
         }
 
         override fun onChangeModes(request: ModeChangeRequest) {

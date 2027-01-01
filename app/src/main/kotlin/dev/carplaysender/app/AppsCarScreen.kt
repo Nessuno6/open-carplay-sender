@@ -340,6 +340,14 @@ class AppsCarScreen(
         now.recentApps.firstOrNull { it !in now.visibleApps }?.let(::open)
     }
 
+    /** Shows what one of the car's own buttons asks for, such as the phone. */
+    fun openForCar(url: String) {
+        // What is playing may come from another app than the preferred one.
+        val playing = _state.value.media?.packageName?.takeIf { url.startsWith("nowplaying", ignoreCase = true) }
+        val app = playing ?: AppCatalog.current.value?.appFor(url, CarPreferences.get(context).settings.value)?.packageName
+        if (app != null) open(app) else log("No app for the car's request '${url.substringBefore(':')}'")
+    }
+
     /**
      * The phone's digital assistant, such as Gemini or Bixby, and its part that listens right away, as
      * a headset button would start it. Without such a part only the system can start it.
