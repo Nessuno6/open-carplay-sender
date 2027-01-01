@@ -55,6 +55,8 @@ class MockReceiver(private val setupCode: String = "3939") : AutoCloseable {
     @Volatile var acceptIap2Tunnel: Boolean = false
     /** When true, runs an iAP2 handshake over legacy RTSP iAPSendMessage commands (BMW/Mini EntryEVO). */
     @Volatile var acceptIap2OverCommand: Boolean = false
+    /** What /info says about it; null leaves it out. */
+    @Volatile var nightMode: Boolean? = null
     /** When true, omits displays/hid/audio from unauthenticated GET /info (matches BMW/Mini EntryEVO). */
     @Volatile var omitDisplaysBeforeAuth: Boolean = false
     /** When true, only returns displays when GET /info includes a qualifier plist requesting "displays". */
@@ -67,6 +69,8 @@ class MockReceiver(private val setupCode: String = "3939") : AutoCloseable {
     @Volatile var hangUpAfterSetup: Boolean = false
     val iap2TunnelAuthenticated = LinkedBlockingQueue<Boolean>()
     val iap2CommandAuthenticated = LinkedBlockingQueue<Boolean>()
+    /** Answers to the subscription to song information, over the command channel. */
+    val songUpdates = LinkedBlockingQueue<Iap2ControlMessage>()
     private val iap2CommandReplies = LinkedBlockingQueue<ByteArray>()
 
     private val server = ServerSocket(0, 5, InetAddress.getLoopbackAddress())
@@ -193,6 +197,7 @@ class MockReceiver(private val setupCode: String = "3939") : AutoCloseable {
                 PDict(mapOf("type" to PInt(102), "audioType" to PString("media"), "audioOutputFormats" to PInt(0x800000)))
             ))
         }
+        nightMode?.let { base["nightMode"] = PlistValue.PBool(it) }
         return PDict(base)
     }
 
@@ -353,6 +358,10 @@ class MockReceiver(private val setupCode: String = "3939") : AutoCloseable {
         sendMsg(Iap2Constants.MSG_AUTH_RESPONSE, Iap2Param(0, ByteArray(64)))
         expectMsg(Iap2Constants.MSG_AUTH_SUCCEEDED)
         iap2CommandAuthenticated.add(true)
+
+        fun wanted(vararg ids: Int) = Iap2ControlMessage.encodeParams(ids.map { Iap2Param(it, ByteArray(0)) })
+        sendMsg(Iap2Constants.MSG_START_NOW_PLAYING, Iap2Param(0, wanted(1, 4, 12)), Iap2Param(1, wanted(0, 1, 7)))
+        while (true) songUpdates.add(expectMsg(Iap2Constants.MSG_NOW_PLAYING_UPDATE))
     }
 
     private fun screen(socket: Socket, key: ByteArray) {

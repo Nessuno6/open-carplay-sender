@@ -1,5 +1,9 @@
 package dev.carplaysender.protocol.iap2
 
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 import dev.carplaysender.protocol.api.ByteStreamTransport
 import dev.carplaysender.protocol.session.ProtocolLog
 import java.security.SecureRandom
@@ -17,9 +21,11 @@ class Iap2Tunnel(
     private val log: ProtocolLog,
     private val logTag: String = "IAP2-WIFI",
     private val deviceUuid: String? = null,
-    private val deviceName: String? = null
+    private val deviceName: String? = null,
+    nowPlaying: StateFlow<TrackInfo?> = MutableStateFlow(null)
 ) {
     private val link = Iap2DeviceLink(transport, log, logTag)
+    private val songs = NowPlayingUpdates(nowPlaying, log, logTag)
 
     /** Runs the tunnel until the head unit closes it or the coroutine is cancelled. */
     suspend fun run() {
@@ -64,9 +70,12 @@ class Iap2Tunnel(
             send(Iap2Constants.MSG_DEVICE_LANGUAGE_UPDATE, Iap2Param(0, "en".toByteArray(Charsets.UTF_8) + 0))
         }
 
-        while (true) {
-            val msg = link.receive()
-            log.rx(logTag, "Message 0x%04X (${msg.params.size} params)".format(msg.messageId))
+        coroutineScope {
+            if (rxFromDev.isEmpty() || Iap2Constants.MSG_NOW_PLAYING_UPDATE in rxFromDev) launch { songs.run(link::send) }
+            link.serve { msg ->
+                log.rx(logTag, "Message 0x%04X (${msg.params.size} params)".format(msg.messageId))
+                songs.onMessage(msg)
+            }
         }
     }
 
@@ -87,6 +96,7 @@ class Iap2Tunnel(
             val message = link.receive()
             log.rx(logTag, "Message 0x%04X".format(message.messageId))
             if (message.messageId == id) return message
+            songs.onMessage(message)
         }
     }
 }

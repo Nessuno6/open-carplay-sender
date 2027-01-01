@@ -1,5 +1,9 @@
 package dev.carplaysender.protocol
 
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import dev.carplaysender.protocol.iap2.TrackInfo
 import dev.carplaysender.protocol.iap2.Iap2Bootstrap
 import dev.carplaysender.protocol.iap2.Iap2Constants
 import dev.carplaysender.protocol.iap2.Iap2ControlMessage
@@ -145,6 +149,40 @@ class Iap2BootstrapTest {
         assertEquals(listOf("192.168.49.1", "fe80::1"), endpoint.hosts)
         assertEquals(7001, endpoint.port)
         assertEquals(List(32) { 15.toByte() }, endpoint.publicKey!!.toList())
+    }
+
+    @Test
+    fun `a car that subscribes early gets the song over Bluetooth, even with a window of one`() {
+        val song = TrackInfo("Title", "Artist", "", 1_000, playing = false, positionMs = 0, measuredAtNanos = 0, speed = 0f, appName = "")
+        val got = java.util.concurrent.LinkedBlockingQueue<String>()
+        ServerSocket(0).use { server ->
+            val accessory = thread(isDaemon = true) {
+                server.accept().use { socket ->
+                    Accessory(socket).apply {
+                        open(window = 1, maxPacket = 24) // every update takes several packets
+                        identifyAndAuthenticate()
+                        val wanted = Iap2ControlMessage.encodeParams(listOf(Iap2Param(1, ByteArray(0)), Iap2Param(12, ByteArray(0))))
+                        send(0x5000, Iap2Param(0, wanted))
+                        expect(0x5702)
+                        send(0x5703, text(1, "CAR"), text(2, "secret123"))
+                        repeat(2) { got += expect(0x5001).param(0)!!.asGroup().joinToString { it.asUtf8String() } }
+                    }
+                }
+            }
+            val playing = MutableStateFlow<TrackInfo?>(song)
+            Socket("127.0.0.1", server.localPort).use { socket ->
+                runBlocking {
+                    val bootstrap = Iap2Bootstrap(BlockingStreamTransport(socket), "uuid", playing) { }
+                    bootstrap.negotiateWifi()
+                    val link = launch(Dispatchers.Default) { runCatching { bootstrap.keepAlive() } }
+                    assertEquals("Title, Artist", withContext(Dispatchers.IO) { got.poll(5, java.util.concurrent.TimeUnit.SECONDS) })
+                    playing.value = song.copy(title = "Another")
+                    assertEquals("Another, Artist", withContext(Dispatchers.IO) { got.poll(5, java.util.concurrent.TimeUnit.SECONDS) })
+                    withContext(Dispatchers.IO) { accessory.join(3_000); socket.close() }
+                    link.cancel()
+                }
+            }
+        }
     }
 
     @Test

@@ -1,5 +1,6 @@
 package dev.carplaysender.app
 
+import dev.carplaysender.protocol.iap2.TrackInfo
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothManager
 import android.content.Context
@@ -89,6 +90,7 @@ class SenderController(
 ) {
     private val store = SenderStore(context)
     private val _stage = MutableStateFlow<SessionStage>(SessionStage.Idle)
+    private val nowPlaying = MutableStateFlow<TrackInfo?>(null)
     private val _log = MutableStateFlow<List<ProtocolLogEntry>>(diagnostics?.loadRecentEntries().orEmpty())
     private val _listenOnlyBluetooth = MutableStateFlow(store.listenOnlyBluetooth)
     private val _autoConnect = MutableStateFlow(store.autoConnect)
@@ -362,7 +364,7 @@ class SenderController(
         }
         try {
             _stage.value = SessionStage.BluetoothIap2("Setting up with $unitName")
-            val bootstrap = Iap2Bootstrap(link, store.identity.id, protocolLog)
+            val bootstrap = Iap2Bootstrap(link, store.identity.id, nowPlaying, protocolLog)
             val initial = bootstrap.negotiateWifi()
             coroutineScope {
                 val service = launch {
@@ -590,7 +592,7 @@ class SenderController(
             coroutineScope {
                 val watch = launch { screen.failure.await() }
                 val follow = launch { screen.followShizuku() }
-                CarPlaySession(network, store.identity, store, sender, screen, protocolLog) { _stage.value = it }.run(host, port, expectedKey)
+                CarPlaySession(network, store.identity, store, sender, screen, protocolLog, nowPlaying) { _stage.value = it }.run(host, port, expectedKey)
                 watch.cancel()
                 follow.cancel()
             }
@@ -682,7 +684,8 @@ class SenderController(
                         surface = encoder.surface,
                         log = { protocolLog.info("APPS", it) },
                         carNight = carNight,
-                        onAssistantStarted = { audio?.prepareAssistantAudio() }
+                        onAssistantStarted = { audio?.prepareAssistantAudio() },
+                        onTrack = { nowPlaying.value = it }
                     )
                     apps.start(config.copy(widthPixels = encoder.size.width, heightPixels = height, densityDpi = density))
                     source = apps

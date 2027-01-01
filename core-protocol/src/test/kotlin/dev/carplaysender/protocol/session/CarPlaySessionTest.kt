@@ -1,5 +1,7 @@
 package dev.carplaysender.protocol.session
 
+import kotlinx.coroutines.flow.MutableStateFlow
+import dev.carplaysender.protocol.iap2.TrackInfo
 import dev.carplaysender.protocol.api.ByteStreamTransport
 import dev.carplaysender.protocol.api.DatagramTransport
 import dev.carplaysender.protocol.api.DisplayConfig
@@ -74,8 +76,9 @@ class CarPlaySessionTest {
     }
 
     private fun session(delegate: Delegate) = CarPlaySession(
-        loopback, identity, store, SenderDescription("Test phone", "02:00:00:00:00:01", "17"), delegate, { }, stages::add
+        loopback, identity, store, SenderDescription("Test phone", "02:00:00:00:00:01", "17"), delegate, { }, song, stages::add
     )
+    private val song = MutableStateFlow<TrackInfo?>(null)
 
     private fun <T : Any> LinkedBlockingQueue<T>.next(): T = poll(5, TimeUnit.SECONDS) ?: fail("timed out")
 
@@ -389,6 +392,22 @@ class CarPlaySessionTest {
     }
 
     @Test
+    fun `the car's night look is known from its description`() = runBlocking {
+        fun night(value: PlistValue?) = ReceiverInfo.nightMode(PlistValue.PDict(if (value == null) emptyMap() else mapOf("nightMode" to value)))
+        assertEquals(true, night(PlistValue.PBool(true)))
+        assertEquals(false, night(PlistValue.PString("0")))
+        assertNull(night(null))
+
+        receiver.nightMode = true
+        val delegate = Delegate()
+        val running = async(Dispatchers.Default) { session(delegate).run("127.0.0.1", receiver.port) }
+        withTimeout(10_000) { delegate.controlReady.await() }
+        assertEquals(true, delegate.night.next())
+        receiver.endSession()
+        withTimeout(5_000) { running.await() }
+    }
+
+    @Test
     fun `iAP2 over RTSP command channel authenticates when stream 130 is absent`() = runBlocking {
         receiver.acceptIap2OverCommand = true
         val delegate = Delegate()
@@ -396,6 +415,34 @@ class CarPlaySessionTest {
         withTimeout(10_000) { delegate.controlReady.await() }
 
         assertEquals(true, receiver.iap2CommandAuthenticated.next())
+
+        // The car subscribes to song information, as a Mini does on this link.
+        fun update() = receiver.songUpdates.next().let { m -> m.param(0)?.asGroup().orEmpty() to m.param(1)?.asGroup().orEmpty() }
+        val (nothing, stopped) = update()
+        assertEquals("", nothing.first { it.id == 1 }.asUtf8String())
+        assertEquals(0L, stopped.first { it.id == 0 }.asUnsigned())
+
+        song.value = TrackInfo("Café del Mar", "Energy 52", "Album", 200_000, playing = true, positionMs = 30_000, measuredAtNanos = System.nanoTime(), speed = 1f, appName = "Player")
+        val (item, playback) = update()
+        assertEquals(listOf(1, 4, 12), item.map { it.id }, "only what the car asked for")
+        assertEquals("Café del Mar", item[0].asUtf8String())
+        assertEquals(200_000L, item[1].asUnsigned())
+        assertEquals("Energy 52", item[2].asUtf8String())
+        assertEquals(1L, playback.first { it.id == 0 }.asUnsigned())
+        assertEquals("Player", playback.first { it.id == 7 }.asUtf8String())
+        // More updates than the link's window, so the acknowledgements have to get through too.
+        var last = playback.first { it.id == 1 }.asUnsigned()
+        repeat(6) { i ->
+            val (again, position) = update()
+            assertEquals(emptyList<Any>(), again)
+            val now = position.single().asUnsigned()
+            assertTrue(now > last, "position $now after $last in update $i")
+            last = now
+        }
+        song.value = song.value!!.copy(title = "Next", playing = false)
+        val (next, paused) = generateSequence { update() }.first { it.first.isNotEmpty() }
+        assertEquals("Next", next[0].asUtf8String())
+        assertEquals(2L, paused.first { it.id == 0 }.asUnsigned())
 
         receiver.endSession()
         withTimeout(5_000) { running.await() }

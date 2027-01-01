@@ -70,6 +70,13 @@ object Iap2Constants {
     /** Accessory -> device: where to open the AirPlay session. */
     const val MSG_CARPLAY_START_SESSION = 0x4301
 
+    /** Accessory -> device: subscribes to what is playing. Groups 0 and 1 list the wanted attributes. */
+    const val MSG_START_NOW_PLAYING = 0x5000
+    /** Device -> accessory. */
+    const val MSG_NOW_PLAYING_UPDATE = 0x5001
+    /** Accessory -> device. */
+    const val MSG_STOP_NOW_PLAYING = 0x5002
+
     const val WIFI_CONFIG_PARAM_BSSID = 0
     const val WIFI_CONFIG_PARAM_SSID = 1
     const val WIFI_CONFIG_PARAM_PASSPHRASE = 2

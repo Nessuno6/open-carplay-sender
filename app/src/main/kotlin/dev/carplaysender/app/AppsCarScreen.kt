@@ -1,5 +1,9 @@
 package dev.carplaysender.app
 
+import dev.carplaysender.protocol.iap2.TrackInfo
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -85,6 +89,7 @@ import kotlin.math.roundToInt
  * on a Shizuku display. Sidebar and content are separate windows that never overlap, so touching
  * one does not bring it in front of the other.
  */
+@OptIn(ExperimentalCoroutinesApi::class) // flatMapLatest
 class AppsCarScreen(
     private val context: Context,
     service: ICarDisplayService,
@@ -93,6 +98,8 @@ class AppsCarScreen(
     /** What the car asked for so far; null if nothing. */
     @Volatile private var carNight: Boolean? = null,
     private val onAssistantStarted: suspend () -> Unit = {},
+    /** What plays now, for the car's own displays; null for nothing. */
+    private val onTrack: (TrackInfo?) -> Unit = {},
     onStats: (InjectionStats) -> Unit = {}
 ) : DisplaySource, CarLauncherHost {
     override val sourceId = "apps"
@@ -150,6 +157,9 @@ class AppsCarScreen(
             }
         }
         scope.launch { followDrag() }
+        scope.launch {
+            _state.map { it.media }.distinctUntilChanged().flatMapLatest { media -> media?.let { tracks(context, it) } ?: flowOf(null) }.collect { onTrack(it) }
+        }
         scope.launch { CarPreferences.get(context).settings.map { it.look to it.style }.distinctUntilChanged().collect { mutex.withLock { attempt("change the look") { updateLook() } } } }
         scope.launch {
             CarPreferences.get(context).settings.map { it.assistant }.distinctUntilChanged().collect { _state.update { it.copy(assistant = assistant?.packageName) } }
@@ -866,6 +876,7 @@ class AppsCarScreen(
     override suspend fun stop() = withContext(NonCancellable) {
         CarLauncher.host.compareAndSet(this@AppsCarScreen, null)
         scope.coroutineContext.job.cancelAndJoin()
+        onTrack(null)
         reader.close()
         display.stop()
         AppCatalog.release()

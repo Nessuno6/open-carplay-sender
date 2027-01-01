@@ -1,5 +1,8 @@
 package dev.carplaysender.protocol.session
 
+import dev.carplaysender.protocol.iap2.TrackInfo
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import dev.carplaysender.protocol.api.AuthMethod
 import dev.carplaysender.protocol.api.ByteStreamTransport
 import dev.carplaysender.protocol.api.DisplayConfig
@@ -110,6 +113,8 @@ class CarPlaySession(
     private val sender: SenderDescription,
     private val delegate: SessionDelegate,
     private val log: ProtocolLog,
+    /** For the car's own displays. */
+    private val nowPlaying: StateFlow<TrackInfo?> = MutableStateFlow(null),
     private val onStage: (SessionStage) -> Unit
 ) {
     private val random = SecureRandom()
@@ -406,6 +411,11 @@ class CarPlaySession(
                         ReceiverInfo.parseWithFallbackDisplay(mergedInfoPlist, FALLBACK_DISPLAY)
                     }
                     info.rejectedHidDevices.forEach { log.info("HID", "Unusable input device $it") }
+                    // Some cars, such as a Mini, say this only here and send setNightMode when it changes.
+                    ReceiverInfo.nightMode(mergedInfoPlist)?.let { night ->
+                        log.info("INFO", "Night mode: $night")
+                        delegate.onNightMode(night)
+                    }
 
                     // Head units end a session by closing or resetting these connections, in any order.
                     val ended = CompletableDeferred<String>()
@@ -435,7 +445,8 @@ class CarPlaySession(
                                 log,
                                 logTag = "IAP2-CMD",
                                 deviceUuid = identity.id,
-                                deviceName = sender.name
+                                deviceName = sender.name,
+                                nowPlaying = nowPlaying
                             ).run()
                         } catch (e: IOException) {
                             log.info("IAP2-CMD", "Closed: ${e.message}")
@@ -697,7 +708,7 @@ class CarPlaySession(
         )
         scope.launch {
             try {
-                Iap2Tunnel(encrypted, log, deviceUuid = identity.id, deviceName = sender.name).run()
+                Iap2Tunnel(encrypted, log, deviceUuid = identity.id, deviceName = sender.name, nowPlaying = nowPlaying).run()
             } catch (e: IOException) {
                 log.info("IAP2-WIFI", "Tunnel closed: ${e.message}")
             }

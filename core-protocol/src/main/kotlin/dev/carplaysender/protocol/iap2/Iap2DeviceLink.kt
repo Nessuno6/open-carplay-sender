@@ -1,5 +1,9 @@
 package dev.carplaysender.protocol.iap2
 
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import dev.carplaysender.protocol.api.ByteStreamTransport
 import dev.carplaysender.protocol.session.ProtocolLog
 import java.io.IOException
@@ -25,8 +29,12 @@ class Iap2DeviceLink(
     private var peerWantsAcks = true
 
     private var sentSeq = INITIAL_SEQUENCE
-    private var ackedSeq = INITIAL_SEQUENCE
-    private var receivedSeq = 0
+    /** A flow, because while [serve] runs another coroutine waits for it in [send]. */
+    private val acked = MutableStateFlow(INITIAL_SEQUENCE)
+    @Volatile private var receivedSeq = 0
+    @Volatile private var serving = false
+    private val sendLock = Mutex()
+    private val writeLock = Mutex()
 
     private var controlBytes = ByteArray(0)
     private val inbox = ArrayDeque<Iap2ControlMessage>()
@@ -78,7 +86,7 @@ class Iap2DeviceLink(
                     synAcked = true
                 }
                 packet.isAck && synAcked && packet.ackNum == sentSeq -> {
-                    ackedSeq = packet.ackNum
+                    acked.value = packet.ackNum
                     if (packet.payload.isNotEmpty()) accept(packet)
                     return
                 }
@@ -86,15 +94,28 @@ class Iap2DeviceLink(
         }
     }
 
+    /** While [serve] runs, this may be called from other coroutines, but not from its callback. */
     suspend fun send(message: Iap2ControlMessage) = reportingMalformed {
-        val bytes = message.encode()
-        val limit = peerMaxPacket - Iap2Constants.HEADER_SIZE - 1
-        for (offset in bytes.indices step limit) {
-            while (peerWantsAcks && ((sentSeq - ackedSeq) and 0xFF) >= window) pump()
-            sentSeq = (sentSeq + 1) and 0xFF
-            val part = bytes.copyOfRange(offset, minOf(offset + limit, bytes.size))
-            write(Iap2LinkPacket(Iap2Constants.CTRL_ACK, sentSeq, receivedSeq, controlSession, part).encode())
+        sendLock.withLock {
+            val bytes = message.encode()
+            val limit = peerMaxPacket - Iap2Constants.HEADER_SIZE - 1
+            for (offset in bytes.indices step limit) {
+                if (serving) acked.first(::hasRoom) else while (!hasRoom(acked.value)) pump()
+                val part = bytes.copyOfRange(offset, minOf(offset + limit, bytes.size))
+                writeLock.withLock {
+                    sentSeq = (sentSeq + 1) and 0xFF
+                    write(Iap2LinkPacket(Iap2Constants.CTRL_ACK, sentSeq, receivedSeq, controlSession, part).encode())
+                }
+            }
         }
+    }
+
+    private fun hasRoom(ackedSeq: Int) = !peerWantsAcks || ((sentSeq - ackedSeq) and 0xFF) < window
+
+    /** Hands every further message to [onMessage]. Only this reads from now on. */
+    suspend fun serve(onMessage: (Iap2ControlMessage) -> Unit): Nothing {
+        serving = true
+        while (true) onMessage(receive())
     }
 
     suspend fun receive(): Iap2ControlMessage = reportingMalformed {
@@ -127,13 +148,13 @@ class Iap2DeviceLink(
     private suspend fun pump() {
         val packet = nextPacket()
         if (packet.isRst) throw IOException("Head unit reset the iAP2 link")
-        if (packet.isAck) ackedSeq = packet.ackNum
+        if (packet.isAck) acked.value = packet.ackNum
         if (packet.isSyn) {
             // Some head units (e.g. BMW/Mini EntryNav2) re-send SYN and expect a full SYN+ACK
             // with the negotiated link parameters rather than a bare ACK.
             negotiate(packet)
             val flags = Iap2Constants.CTRL_SYN or Iap2Constants.CTRL_ACK
-            write(Iap2LinkPacket(flags, sentSeq, receivedSeq, 0, packet.payload).encode())
+            writeLock.withLock { write(Iap2LinkPacket(flags, sentSeq, receivedSeq, 0, packet.payload).encode()) }
         } else if (!packet.isEak && packet.payload.isNotEmpty()) {
             accept(packet)
         }
@@ -160,8 +181,9 @@ class Iap2DeviceLink(
         }
     }
 
-    private suspend fun acknowledge() =
+    private suspend fun acknowledge() = writeLock.withLock {
         write(Iap2LinkPacket(Iap2Constants.CTRL_ACK, sentSeq, receivedSeq, 0).encode())
+    }
 
     private suspend fun nextPacket(): Iap2LinkPacket {
         while (true) {

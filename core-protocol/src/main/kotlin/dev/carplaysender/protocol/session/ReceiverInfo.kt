@@ -144,6 +144,14 @@ class ReceiverInfo(
             return parts.joinToString(" ")
         }
 
+        /** Whether the car shows its night look now; null if it does not say. Cars write it in different ways. */
+        fun nightMode(plist: PlistValue.PDict): Boolean? = when (val value = plist.entries["nightMode"]) {
+            is PlistValue.PBool -> value.value
+            is PlistValue.PInt -> value.value != 0L
+            is PlistValue.PString -> when (value.value.lowercase()) { "1", "true" -> true; "0", "false" -> false; else -> null }
+            else -> null
+        }
+
         fun hasDisplay(plist: PlistValue?): Boolean {
             val dict = plist as? PlistValue.PDict ?: return false
             return dict.array("displays").orEmpty().any { it is PlistValue.PDict }

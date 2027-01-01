@@ -1,5 +1,7 @@
 package dev.carplaysender.protocol.iap2
 
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import dev.carplaysender.protocol.api.ByteStreamTransport
 import dev.carplaysender.protocol.api.WifiCredentials
 import dev.carplaysender.protocol.session.ProtocolLog
@@ -53,11 +55,16 @@ class Iap2Bootstrap(
     transport: ByteStreamTransport,
     private val startSessionTimeoutMs: Long = START_SESSION_TIMEOUT_MS,
     private val deviceUuid: String = UUID.randomUUID().toString().uppercase(),
+    nowPlaying: StateFlow<TrackInfo?> = MutableStateFlow(null),
     private val log: ProtocolLog
 ) {
-    constructor(transport: ByteStreamTransport, log: ProtocolLog) : this(transport, START_SESSION_TIMEOUT_MS, UUID.randomUUID().toString().uppercase(), log)
-    constructor(transport: ByteStreamTransport, deviceUuid: String, log: ProtocolLog) : this(transport, START_SESSION_TIMEOUT_MS, deviceUuid, log)
+    constructor(transport: ByteStreamTransport, log: ProtocolLog) : this(transport, START_SESSION_TIMEOUT_MS, log = log)
+    constructor(transport: ByteStreamTransport, deviceUuid: String, nowPlaying: StateFlow<TrackInfo?>, log: ProtocolLog) :
+        this(transport, START_SESSION_TIMEOUT_MS, deviceUuid, nowPlaying, log)
+
     private val link = Iap2DeviceLink(transport, log)
+    private val songs = NowPlayingUpdates(nowPlaying, log, "IAP2")
+    private var takesSongs = false
     private val _startSession = MutableStateFlow<CarPlayStartInfo?>(null)
 
     /** Latest `0x4301` (`CarPlayStartSession`) received during [keepAlive], if any. */
@@ -87,6 +94,7 @@ class Iap2Bootstrap(
             if (ids.isEmpty()) "none" else ids.joinToString(",") { "0x%04X".format(it) }
         val sentByAcc = parseMsgIds(6)
         val rxFromDev = parseMsgIds(7)
+        takesSongs = rxFromDev.isEmpty() || Iap2Constants.MSG_NOW_PLAYING_UPDATE in rxFromDev
         send(Iap2Constants.MSG_IDENTIFICATION_ACCEPTED)
         log.info("IAP2", "Identified $name [sentByAcc=${formatMsgIds(sentByAcc)} | rxFromDev=${formatMsgIds(rxFromDev)}]")
 
@@ -154,10 +162,11 @@ class Iap2Bootstrap(
      * Keeps the Bluetooth iAP2 link serviced during Wi-Fi handoff and the session, capturing any
      * `0x4301` (`CarPlayStartSession`) into [startSession]. Never returns; throws when closed.
      */
-    suspend fun keepAlive(): Nothing {
-        while (true) {
-            val message = link.receive()
+    suspend fun keepAlive(): Nothing = coroutineScope {
+        if (takesSongs) launch { songs.run(link::send) }
+        link.serve { message ->
             log.rx("IAP2", "Message 0x%04X".format(message.messageId))
+            songs.onMessage(message)
             if (message.messageId == Iap2Constants.MSG_CARPLAY_START_SESSION) {
                 val info = parseStartSession(message)
                 log.info(
@@ -209,6 +218,7 @@ class Iap2Bootstrap(
             val message = link.receive()
             log.rx("IAP2", "Message 0x%04X".format(message.messageId))
             if (message.messageId == id) return message
+            songs.onMessage(message) // cars subscribe early
         }
     }
 

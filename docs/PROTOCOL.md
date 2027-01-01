@@ -111,6 +111,8 @@ A parameter may itself contain a list of parameters, called a group. Strings are
 | `0x5703` | Car → phone | Parameters: 0 BSSID, 1 SSID, 2 passphrase, 3 security type, 4 channel |
 | `0x4300` | Phone → car | CarPlay availability: group 1 holding parameter 0 = 1 |
 | `0x4301` | Car → phone | Start session, see below |
+| `0x5000` / `0x5002` | Car → phone | Start / stop song information. Group 0 lists the wanted attributes of the song, group 1 those of the player, as empty parameters |
+| `0x5001` | Phone → car | Song information, see [section 13](#13-iap2-after-the-wi-fi-handover) |
 
 The app never sends the two refusals, `0x1D03` and `0xAA04`.
 
@@ -403,7 +405,7 @@ Commands are `POST /command` with a plist `{type, params}`. The phone sends them
 |---|---|
 | `hidSendReport` | Input. Holds the device's `uuid` and a `hidReport` |
 | `forceKeyFrame` | Send a keyframe now |
-| `setNightMode` | `nightMode` is true or false. Changes between the light and dark look, unless the user chose one |
+| `setNightMode` | `nightMode` is true or false. What `/info` says as `nightMode` counts until then; a Mini said it only there. Changes between the light and dark look, unless the user chose one |
 | `requestSiri` | Voice button: `siriAction` 1 touched, 2 held, 3 released. The app starts the assistant on 2. A Mini sends only 1 and 3 for a short press, which starts the car's own voice control |
 | `changeModes` | The car wants the screen or sound, or gives it back |
 | `setLimitedUI` | The car asks for a simpler display while driving. Only logged |
@@ -451,9 +453,22 @@ Status: **Tested** with touch. The descriptor variants are **Unit-tested**.
 
 ## 13. iAP2 after the Wi-Fi handover
 
-Some cars want a second iAP2 link over Wi-Fi and drop the session without it. The link layer, identification and authentication are the same as over Bluetooth. Afterwards the phone sends `0x4E0C`, `0x4E09` and `0x4E0A` if the car listed them, then only receives.
+Some cars want a second iAP2 link over Wi-Fi and drop the session without it. The link layer, identification and authentication are the same as over Bluetooth. Afterwards the phone sends `0x4E0C`, `0x4E09` and `0x4E0A` if the car listed them, and answers the car's subscription to song information.
 
-There are two ways to carry it, and the app is ready for both:
+**Song information.** A car subscribes with `0x5000`, here or over Bluetooth, and shows a placeholder such as "NowPlaying" until it gets `0x5001`. The phone answers at once, again when something changes, and every second with the position alone. It sends only what the car asked for:
+
+| Group | Parameter | Value |
+|---|---|---|
+| 0, song | 0 | Identifier (u64) |
+| | 1, 6, 12 | Title, album, artist (text) |
+| | 4 | Length in ms (u32) |
+| 1, player | 0 | 0 stopped, 1 playing, 2 paused (u8) |
+| | 1 | Position in ms (u32) |
+| | 7 | Name of the app (text) |
+
+Covers, which take a file transfer session, are not sent. Status: **Unit-tested**; the numbers agree in three open-source receivers.
+
+There are two ways to carry the link, and the app is ready for both:
 
 - **Stream type 130.** A SETUP entry with `type` 130, a `streamConnectionID` and `clientTypeUUID` `E9459FD0-BCAD-4C45-820F-1E72447EF2F2`. The phone connects to the returned `dataPort` over TCP, using the block framing from [section 7](#7-encryption). Receivers that do not want it refuse, and the session goes on.
 - **`iAPSendMessage` commands**, on older receivers. The data is in `params.data`, sent over the control connection one way and the event connection the other.
