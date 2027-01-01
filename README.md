@@ -62,7 +62,7 @@ In the app, open **Settings → Diagnostics → Report a problem**. It saves a l
 ./gradlew test :app:assembleDebug
 ```
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for the module structure and protocol design.
+See [ARCHITECTURE.md](ARCHITECTURE.md) for how the app is built, and [docs/PROTOCOL.md](docs/PROTOCOL.md) for how wireless CarPlay works, step by step.
 
 ## License
 
