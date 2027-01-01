@@ -1,5 +1,7 @@
 package dev.carplaysender.app.update
 
+import dev.carplaysender.launcher.CarPreferences
+import dev.carplaysender.dashboard.style.AppIcon
 import android.Manifest
 import android.app.Activity
 import android.app.Notification
@@ -293,7 +295,7 @@ class AppUpdater(private val appContext: Context) {
         val summary = release.notes.lineSequence().firstOrNull { it.isNotBlank() }?.take(140)
             ?: "Tap to view release notes and install the update."
         val notification = Notification.Builder(appContext, NOTIFICATION_CHANNEL_ID)
-            .setSmallIcon(R.drawable.oui_list_ic_car)
+            .setSmallIcon(AppIcon.CAR.id(CarPreferences.get(appContext).settings.value.style, on = true))
             .setContentTitle("CarPlay Sender update: $label")
             .setContentText(summary)
             .setContentIntent(openApp)

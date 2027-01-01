@@ -11,8 +11,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -31,12 +29,12 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import dev.carplaysender.dashboard.oneui.OneUi
-import dev.carplaysender.dashboard.oneui.OneUiCapsuleButton
-import dev.carplaysender.dashboard.oneui.OneUiCardGroup
-import dev.carplaysender.dashboard.oneui.OneUiListRow
-import dev.carplaysender.dashboard.oneui.OneUiShapes
 import dev.carplaysender.launcher.CarPreferences
+import dev.carplaysender.dashboard.style.ActionButton
+import dev.carplaysender.dashboard.style.CardGroup
+import dev.carplaysender.dashboard.style.ListRow
+import dev.carplaysender.dashboard.style.OnOff
+import dev.carplaysender.dashboard.style.Style
 
 /** Everything about messages on the car screen, in the phone app's settings. */
 @Composable
@@ -47,7 +45,7 @@ internal fun MessagesCard() {
     var allowed by remember { mutableStateOf(CarMessages.isAllowed(context)) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { allowed = CarMessages.isAllowed(context) } // may come back from Android's settings
 
-    OneUiCardGroup {
+    CardGroup {
         SwitchRow(
             "Show messages in the car",
             if (settings.messages && !allowed) "Waiting for notification access" else "New messages appear on the car screen and can be read aloud",
@@ -58,7 +56,7 @@ internal fun MessagesCard() {
         }
         if (settings.messages) {
             if (!allowed) {
-                OneUiListRow(
+                ListRow(
                     "Allow notification access",
                     summary = "Android lets the app see all notifications with this. It looks only at messages, and keeps and sends nothing. " +
                         "If the switch is greyed out, open App info, tap the three dots and choose Allow restricted settings.",
@@ -86,17 +84,17 @@ private fun QuickReplies(replies: List<String>, onSave: (List<String>) -> Unit) 
     val saved = replies.joinToString("\n")
     var draft by rememberSaveable(saved) { mutableStateOf(saved) }
     Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp)) {
-        Text("Quick replies", style = OneUi.type.listPrimary, color = OneUi.colors.onSurface)
-        Text("One per line, sent exactly as written", style = OneUi.type.listSecondary, color = OneUi.colors.onSurfaceVariant, modifier = Modifier.padding(top = 2.dp, bottom = 10.dp))
-        Box(Modifier.fillMaxWidth().clip(OneUiShapes.TileSmall).background(OneUi.colors.surfaceContainer).padding(horizontal = 16.dp, vertical = 12.dp)) {
+        Text("Quick replies", style = Style.type.listPrimary, color = Style.colors.onSurface)
+        Text("One per line, sent exactly as written", style = Style.type.listSecondary, color = Style.colors.onSurfaceVariant, modifier = Modifier.padding(top = 2.dp, bottom = 10.dp))
+        Box(Modifier.fillMaxWidth().clip(Style.shapes.tile).background(Style.colors.surfaceContainer).padding(horizontal = 16.dp, vertical = 12.dp)) {
             BasicTextField(
                 value = draft, onValueChange = { draft = it },
-                textStyle = OneUi.type.listPrimary.copy(color = OneUi.colors.onSurface), cursorBrush = SolidColor(OneUi.colors.accent),
+                textStyle = Style.type.listPrimary.copy(color = Style.colors.onSurface), cursorBrush = SolidColor(Style.colors.accent),
                 modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Quick replies, one per line" }
             )
         }
         if (draft != saved) {
-            OneUiCapsuleButton("Save", Modifier.padding(top = 10.dp)) {
+            ActionButton("Save", Modifier.padding(top = 10.dp)) {
                 onSave(draft.lines().map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(CarPreferences.MOST_REPLIES))
             }
         }
@@ -105,10 +103,10 @@ private fun QuickReplies(replies: List<String>, onSave: (List<String>) -> Unit) 
 
 @Composable
 private fun SwitchRow(title: String, summary: String, checked: Boolean, divider: Boolean = true, onChange: (Boolean) -> Unit) {
-    OneUiListRow(
+    ListRow(
         title, summary = summary, showDivider = divider,
         trailing = {
-            Switch(checked, onChange, colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = OneUi.colors.accent))
+            OnOff(checked, onChange)
         },
         onClick = { onChange(!checked) }
     )

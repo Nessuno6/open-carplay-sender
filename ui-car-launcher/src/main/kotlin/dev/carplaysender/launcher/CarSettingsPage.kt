@@ -13,6 +13,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -20,18 +21,23 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import dev.carplaysender.dashboard.oneui.OneUi
-import dev.carplaysender.dashboard.oneui.OneUiListRow
-import dev.carplaysender.dashboard.oneui.OneUiShapes
-import dev.carplaysender.dashboard.oneui.OneUiTickRow
+import dev.carplaysender.dashboard.style.Choices
+import dev.carplaysender.dashboard.style.ListRow
+import dev.carplaysender.dashboard.style.Style
+import dev.carplaysender.dashboard.style.TickRow
 
 @Composable
 internal fun CarSettingsPage(host: CarLauncherHost, catalog: AppCatalog?) {
     val preferences = CarPreferences.get(LocalContext.current)
     val settings by preferences.settings.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val assistants = remember { Assistants.installed(context) }
     Column(Modifier.fillMaxSize()) {
         PageHeader("Car settings") { host.show(CarPage.APPS) }
         LazyColumn(contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            item(key = "style") {
+                Options("Style", STYLE_CHOICES, settings.style, hint = "For the car screen and the phone app") { style -> preferences.update { it.copy(style = style) } }
+            }
             item(key = "look") {
                 Options(
                     "Look", listOf(CarLook.AUTO to "Automatic", CarLook.LIGHT to "Light", CarLook.DARK to "Dark"), settings.look,
@@ -39,28 +45,33 @@ internal fun CarSettingsPage(host: CarLauncherHost, catalog: AppCatalog?) {
                 ) { look -> preferences.update { it.copy(look = look) } }
             }
             item(key = "map") {
-                Choices("Map app", catalog?.mapApps.orEmpty(), catalog?.mapApp(settings)) { app -> preferences.update { it.copy(mapApp = app.packageName) } }
+                AppChoice("Map app", catalog?.mapApps.orEmpty(), catalog?.mapApp(settings)) { app -> preferences.update { it.copy(mapApp = app.packageName) } }
             }
             item(key = "music") {
-                Choices("Music app", catalog?.musicApps.orEmpty(), catalog?.musicApp(settings)) { app -> preferences.update { it.copy(musicApp = app.packageName) } }
+                AppChoice("Music app", catalog?.musicApps.orEmpty(), catalog?.musicApp(settings)) { app -> preferences.update { it.copy(musicApp = app.packageName) } }
             }
             item(key = "taskbar") {
-                Tick("Show the taskbar", settings.taskbar, "The bar at the bottom. Changes the next time the car connects") {
+                Tick("Show the taskbar", settings.taskbar, "The bar at the bottom. Changes the next time the car connects", setting = true) {
                     preferences.update { it.copy(taskbar = !it.taskbar) }
                 }
             }
-            item(key = "assistant") {
-                Tick("Assistant floats over your apps", settings.assistantOverApps, "It does not see your phone's screen then. Without this it opens in a card") {
+            if (assistants.size > 1) item(key = "assistant") {
+                Options("Assistant", assistants.map { it to it.label }, Assistants.choose(assistants, settings.assistant), hint = "Also answers to the voice button of your car") { assistant ->
+                    preferences.update { it.copy(assistant = assistant.packageName) }
+                }
+            }
+            item(key = "assistant-floats") {
+                Tick("Assistant floats over your apps", settings.assistantOverApps, "It does not see your phone's screen then. Without this it opens in a card", setting = true) {
                     preferences.update { it.copy(assistantOverApps = !it.assistantOverApps) }
                 }
             }
             item(key = "combos") {
-                Column(Modifier.clip(OneUiShapes.Card).background(CarColors.Card)) {
-                    OneUiListRow("App combinations", summary = "Choose which apps open together in the phone app, under Settings", showDivider = false)
+                Column(Modifier.clip(Style.shapes.card).background(CarColors.Card)) {
+                    ListRow("App combinations", summary = "Choose which apps open together in the phone app, under Settings", showDivider = false)
                 }
             }
             item(key = "apps-title") {
-                Text("Apps shown on the car screen", style = OneUi.type.sectionLabel, color = OneUi.colors.onSurfaceVariant, modifier = Modifier.padding(start = 14.dp, top = 6.dp))
+                Text("Apps shown on the car screen", style = Style.type.sectionLabel, color = Style.colors.onSurfaceVariant, modifier = Modifier.padding(start = 14.dp, top = 6.dp))
             }
             items(catalog?.apps.orEmpty(), key = { it.packageName }) { app ->
                 val hidden = app.packageName in settings.hiddenApps
@@ -73,7 +84,7 @@ internal fun CarSettingsPage(host: CarLauncherHost, catalog: AppCatalog?) {
 }
 
 @Composable
-private fun Choices(title: String, apps: List<CarApp>, selected: CarApp?, onSelect: (CarApp) -> Unit) =
+private fun AppChoice(title: String, apps: List<CarApp>, selected: CarApp?, onSelect: (CarApp) -> Unit) =
     Options(title, apps.map { it to it.label }, selected, hint = if (apps.isEmpty()) "None installed" else null, onSelect)
 
 /** A list of which one can be ticked. A long one stays folded, showing what is chosen, until it is tapped. */
@@ -81,13 +92,16 @@ private fun Choices(title: String, apps: List<CarApp>, selected: CarApp?, onSele
 private fun <T> Options(title: String, options: List<Pair<T & Any, String>>, selected: T?, hint: String?, onSelect: (T & Any) -> Unit) {
     val long = options.size > 4
     var open by rememberSaveable { mutableStateOf(false) }
-    Column(Modifier.fillMaxWidth().clip(OneUiShapes.Card).background(CarColors.Card)) {
-        OneUiListRow(
+    Column(Modifier.fillMaxWidth().clip(Style.shapes.card).background(CarColors.Card)) {
+        ListRow(
             title, summary = hint, value = if (long) options.firstOrNull { it.first == selected }?.second else null, showDivider = false,
             onClick = if (long) ({ open = !open }) else null
         )
+        if (Style.expressive && options.size in 2..4) {
+            return@Column Choices(options, selected, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp), onSelect)
+        }
         if (!long || open) options.forEach { (option, label) ->
-            OneUiTickRow(label, ticked = option == selected, single = true) {
+            TickRow(label, ticked = option == selected, single = true) {
                 onSelect(option)
                 open = false
             }
@@ -96,6 +110,6 @@ private fun <T> Options(title: String, options: List<Pair<T & Any, String>>, sel
 }
 
 @Composable
-private fun Tick(title: String, ticked: Boolean, summary: String? = null, onClick: () -> Unit) {
-    Column(Modifier.clip(OneUiShapes.Card).background(CarColors.Card)) { OneUiTickRow(title, ticked, summary = summary, onClick = onClick) }
+private fun Tick(title: String, ticked: Boolean, summary: String? = null, setting: Boolean = false, onClick: () -> Unit) {
+    Column(Modifier.clip(Style.shapes.card).background(CarColors.Card)) { TickRow(title, ticked, summary = summary, setting = setting, onClick = onClick) }
 }

@@ -1,5 +1,6 @@
 package dev.carplaysender.launcher
 
+import dev.carplaysender.dashboard.style.AppIcon
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
@@ -7,6 +8,7 @@ import android.graphics.Bitmap
 import android.graphics.ImageDecoder
 import android.net.Uri
 import android.provider.ContactsContract.CommonDataKinds.Phone
+import android.provider.Settings
 import android.telecom.TelecomManager
 import android.util.Log
 import androidx.compose.foundation.Image
@@ -40,14 +42,9 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import dev.carplaysender.dashboard.oneui.OneUi
-import dev.carplaysender.dashboard.oneui.OneUiShapes
-import dev.carplaysender.dashboard.oneui.RecoilKind
-import dev.carplaysender.dashboard.oneui.recoilClickable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -57,6 +54,9 @@ import android.graphics.Path as AndroidPath
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
+import dev.carplaysender.dashboard.oneui.RecoilKind
+import dev.carplaysender.dashboard.style.Style
+import dev.carplaysender.dashboard.style.pressable
 
 /** Stands for our own favourites window wherever an app's package is expected. */
 const val FAVOURITES_APP = "dev.carplaysender.car.favourites"
@@ -118,26 +118,26 @@ private fun Favourites() {
 @Composable
 private fun Hint(title: String, text: String) {
     Column(Modifier.padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(title, style = OneUi.type.listPrimary, color = OneUi.colors.onSurface, textAlign = TextAlign.Center)
-        Text(text, style = OneUi.type.listSecondary, color = OneUi.colors.onSurfaceVariant, textAlign = TextAlign.Center)
+        Text(title, style = Style.type.listPrimary, color = Style.colors.onSurface, textAlign = TextAlign.Center)
+        Text(text, style = Style.type.listSecondary, color = Style.colors.onSurfaceVariant, textAlign = TextAlign.Center)
     }
 }
 
 @Composable
 private fun Person(person: Favourite, asking: Boolean, onClick: () -> Unit) {
     Column(
-        Modifier.recoilClickable(RecoilKind.Button, OneUiShapes.TileSmall, onClick = onClick).padding(vertical = 8.dp, horizontal = 4.dp),
+        Modifier.pressable(RecoilKind.Button, Style.shapes.tile, onClick = onClick).padding(vertical = 8.dp, horizontal = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        Box(Modifier.size(56.dp).clip(CircleShape).background(if (asking) CarColors.Charging else CarColors.Shortcuts), contentAlignment = Alignment.Center) {
+        Box(Modifier.size(if (Style.expressive) 64.dp else 56.dp).clip(if (Style.expressive) avatarShape(person.id) else CircleShape).background(if (asking) CarColors.Charging else CarColors.Shortcuts), contentAlignment = Alignment.Center) {
             when {
-                asking -> Icon(painterResource(R.drawable.oui_ic_stat_sys_phone_call), null, tint = Color.Black, modifier = Modifier.size(30.dp))
+                asking -> Icon(AppIcon.CALL.painter(), null, tint = if (Style.expressive && !Style.colors.isDark) Color.White else Color.Black, modifier = Modifier.size(30.dp))
                 person.photo != null -> Image(person.photo, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-                else -> Text(initials(person.name), style = OneUi.type.toolbarTitle, color = OneUi.colors.onSurface)
+                else -> Text(initials(person.name), style = Style.type.toolbarTitle, color = Style.colors.onSurface)
             }
         }
         Text(
-            if (asking) "Tap to call" else person.name, style = OneUi.type.listSecondary, color = OneUi.colors.onSurface,
+            if (asking) "Tap to call" else person.name, style = Style.type.listSecondary, color = Style.colors.onSurface,
             textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.fillMaxWidth()
         )
     }
@@ -150,9 +150,19 @@ internal fun initials(name: String): String =
 /** What the favourites window needs; asked for in the phone app. */
 val FAVOURITES_PERMISSIONS = arrayOf(Manifest.permission.READ_CONTACTS, Manifest.permission.CALL_PHONE)
 
-fun mayCall(context: Context): Boolean = FAVOURITES_PERMISSIONS.all { context.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }
+/**
+ * Invented people instead of the user's, for pictures anyone may see. Turned on from a computer with
+ * `adb shell settings put global carplaysender_demo_contacts 1`, and off with `0`.
+ */
+private fun isDemo(context: Context) = Settings.Global.getInt(context.contentResolver, "carplaysender_demo_contacts", 0) == 1
+
+private val DEMO_PEOPLE = listOf("Alex", "Sam Rivera", "Mia", "Noah Kim", "Emma", "Leo Novak")
+    .mapIndexed { i, name -> Favourite(i.toLong(), name, number = "", photo = null) }
+
+fun mayCall(context: Context): Boolean = isDemo(context) || FAVOURITES_PERMISSIONS.all { context.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }
 
 private fun call(context: Context, person: Favourite) {
+    if (person.number.isEmpty()) return // nobody real
     try {
         context.getSystemService(TelecomManager::class.java).placeCall(Uri.fromParts("tel", person.number, null), null)
     } catch (e: SecurityException) { // taken away meanwhile
@@ -162,6 +172,7 @@ private fun call(context: Context, person: Favourite) {
 
 /** Favourites with a phone number, by name. Of several numbers the default one, else a mobile one, else the first. */
 private suspend fun favourites(context: Context): List<Favourite> = withContext(Dispatchers.IO) {
+    if (isDemo(context)) return@withContext DEMO_PEOPLE
     class Row(val id: Long, val name: String, val number: String, val photo: String?, val rank: Int)
     val rows = mutableListOf<Row>()
     try {

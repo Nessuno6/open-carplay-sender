@@ -10,12 +10,8 @@ data class SplitLayout(val first: Rect, val handle: Rect, val second: Rect, val 
 /** Windows of a split screen that lacks some apps, and the [free] place for a note about those. */
 data class PartialSplit(val windows: Map<String, Rect>, val free: Rect)
 
-/**
- * Home page with a live map: its card on the left, brief and music [widgets] on the right.
- * The card consists of three windows, [top], [map] and [bar]; see MapFrame.kt. The outer two also
- * cover the margin above and below the card, which would be black without a window.
- */
-data class HomeMapLayout(val card: Rect, val top: Rect, val map: Rect, val bar: Rect, val widgets: Rect)
+/** Home page with a live map: its [map] on the left, brief and music [widgets] on the right. [top] and [bar] cover the margins of the map. */
+data class HomeMapLayout(val top: Rect, val map: Rect, val bar: Rect, val widgets: Rect)
 
 /** What letting go of the handle means. */
 sealed interface SplitChoice {
@@ -32,15 +28,12 @@ fun CarLayout.homeMapSplit(): HomeMapLayout? {
     fun px(size: Dp) = (size.value * densityDpi / 160).roundToInt()
     val margin = px(CarDimens.Margin)
     val width = (content.width() - margin * 2) * 61 / 100
-    val card = Rect(content.left, content.top + margin, content.left + width, content.bottom - margin)
-    val mapTop = card.top + px(CarDimens.MapTop)
-    val mapBottom = card.bottom - px(CarDimens.MapBar)
+    val map = Rect(content.left, content.top + margin, content.left + width, content.bottom - margin)
     return HomeMapLayout(
-        card = card,
-        top = Rect(card.left, content.top, card.right, mapTop),
-        map = Rect(card.left, mapTop, card.right, mapBottom),
-        bar = Rect(card.left, mapBottom, card.right, content.bottom),
-        widgets = Rect(card.right, content.top, content.right, content.bottom)
+        top = Rect(map.left, content.top, map.right, map.top),
+        map = map,
+        bar = Rect(map.left, map.bottom, map.right, content.bottom),
+        widgets = Rect(map.right, content.top, content.right, content.bottom)
     )
 }
 

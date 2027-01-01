@@ -2,16 +2,28 @@
 
 **Use wireless CarPlay with an Android phone, no iPhone needed.** Open CarPlay Sender connects a Samsung Galaxy or other Android phone to a car screen or receiver that supports wireless CarPlay, and shows your Android apps on it.
 
-It is an open-source Android-to-CarPlay sender with a Samsung One UI–styled car launcher, live embedded map home screen, resizable & swappable split screen, full car audio (media, navigation prompts, and Gemini voice assistant with car microphone routing), and in-app beta auto-updates.
+It is an open-source Android-to-CarPlay sender with a car launcher in Samsung One UI or Material 3 Expressive style, live embedded map home screen, resizable & swappable split screen, full car audio (media, navigation prompts, and the Gemini or Bixby voice assistant with car microphone routing), and in-app beta auto-updates.
 
-> **Status:** `0.3.0-beta.1` is the **first public preview**: the first version meant for others to try. Everything before it was an early test build. It is still a **beta**, so expect rough edges. Tested against wireless CarPlay receivers (including DiPlay on Galaxy Tab S12 Ultra) with BMW/Mini NBT Evo wireless pairing and control-link support.
+> **Status:** this is a **public preview**: `0.3.0-beta.1` was the first version meant for others to try, and everything before it an early test build. It is still a **beta**, so expect rough edges. Tested against wireless CarPlay receivers (including DiPlay on Galaxy Tab S12 Ultra) with BMW/Mini NBT Evo wireless pairing and control-link support.
+
+## Screenshots
+
+| | One UI | M3 Expressive |
+|---|---|---|
+| Dark | ![Home page in One UI style, dark](docs/screenshots/oneui-dark-home.jpg) | ![Home page in M3 Expressive style, dark](docs/screenshots/m3e-dark-home.jpg) |
+| Light | ![Three apps in One UI style, light](docs/screenshots/oneui-light-three-apps.jpg) | ![Three apps in M3 Expressive style, light](docs/screenshots/m3e-light-three-apps.jpg) |
+| Assistant | ![Gemini listening over the home page](docs/screenshots/m3e-dark-gemini.jpg) | ![Bixby's light while it listens](docs/screenshots/m3e-dark-bixby.jpg) |
+
+Taken on a tablet with a CarPlay receiver app. The contacts are made up.
 
 ## Highlights
 
 - **Phone-side encoding & rendering**: All UI rendering, Android `AudioFlinger` mixing/resampling (48 kHz), hardware H.264 video encoding (`KEY_MAX_B_FRAMES=0`, `KEY_LATENCY=1`), and AAC-LC / Opus audio encoding run on the phone so the car head unit only performs lightweight decoding.
-- **Samsung Auto-style Home screen**: A floating sidebar, your live map app (e.g. Google Maps) with Home and Office shortcuts, a greeting or next calendar event, music controls, and a DeX-style taskbar you can turn off.
+- **Samsung Auto-style Home screen**: A floating sidebar, your live map app (e.g. Google Maps), a greeting or next calendar event, music controls, and a DeX-style taskbar you can turn off.
 - **Split screen + One UI tap-to-swap handle**: Drag the divider to resize or close a pane, or tap the divider to open a floating swap pill (`⇄`) overlaying both live apps.
-- **Full car audio + Gemini**: Routes media (AAC-LC @ 48 kHz), prompts/navigation (Opus @ 48 kHz), and assistant speech + car microphone (Opus @ 48 kHz) over CarPlay audio streams.
+- **Two styles**: One UI or Material 3 Expressive, for the phone app and the car screen alike, each with its own icons, shapes and motion. Switch any time in the settings.
+- **Gemini or Bixby**: Pick who answers on the car screen and to the car's voice button. Each shows its own light while it listens; Bixby's answers are spoken in the car and written on the phone.
+- **Full car audio**: Routes media (AAC-LC @ 48 kHz), prompts/navigation (Opus @ 48 kHz), and assistant speech + car microphone (Opus @ 48 kHz) over CarPlay audio streams.
 - **Connects by itself**: Starts CarPlay when a car you have used before connects over Bluetooth, without opening the app.
 - **Light and dark look**: Follows the car's day and night mode, or choose one in the car settings.
 - **App combinations**: Opens two or three apps together from the bar at the bottom, such as Maps 70%, Spotify 15% and favourite contacts 15%. Set them up in the phone app.
@@ -47,11 +59,11 @@ No. Android Auto needs a car that supports it and only shows apps made for it. T
 
 ### Which phones does it work on?
 
-Android 12 or newer. The interface follows Samsung One UI, and development happens on Samsung Galaxy phones; other brands may behave differently.
+Android 12 or newer. The interface comes in Samsung One UI and Material 3 Expressive style. Development happens on Samsung Galaxy phones; other brands may behave differently.
 
 ### Does sound and the microphone work?
 
-Yes, with Shizuku running: music, navigation prompts and the Gemini assistant, including the car's microphone.
+Yes, with Shizuku running: music, navigation prompts and the assistant, including the car's microphone. Gemini is tested that way, Bixby with the car's microphone is not yet.
 
 ## Reporting a problem
 
@@ -66,10 +78,14 @@ In the app, open **Settings → Diagnostics → Report a problem**. It saves a l
 ./gradlew test :app:assembleDebug
 ```
 
+Needs JDK 17 or newer and the Android SDK platform 37.1; Gradle fetches the rest.
+
+For screenshots without real contacts, `adb shell settings put global carplaysender_demo_contacts 1` shows made-up ones; `0` ends that.
+
 See [ARCHITECTURE.md](ARCHITECTURE.md) for how the app is built, and [docs/PROTOCOL.md](docs/PROTOCOL.md) for how wireless CarPlay works, step by step.
 
 ## License
 
-[MIT](LICENSE). Some icons come from [oneui-icons](https://github.com/thatjoshguy67/oneui-icons), also MIT.
+[MIT](LICENSE). Some icons come from [oneui-icons](https://github.com/thatjoshguy67/oneui-icons), also MIT, and some from [Material Symbols](https://github.com/google/material-design-icons), Apache 2.0.
 
 This project is not affiliated with or endorsed by Apple, Samsung, Google or BMW. CarPlay and iPhone are trademarks of Apple Inc.

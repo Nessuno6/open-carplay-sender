@@ -1,5 +1,7 @@
 package dev.carplaysender.launcher
 
+import dev.carplaysender.dashboard.style.AppIcon
+import dev.carplaysender.dashboard.style.MaterialGlyphs
 import android.content.Context
 import android.os.BatteryManager
 import android.telephony.TelephonyManager
@@ -36,20 +38,18 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import dev.carplaysender.dashboard.oneui.OneUi
+import kotlinx.coroutines.delay
 import dev.carplaysender.dashboard.oneui.OneUiDuration
 import dev.carplaysender.dashboard.oneui.OneUiEasing
-import dev.carplaysender.dashboard.oneui.OneUiShapes
 import dev.carplaysender.dashboard.oneui.RecoilKind
-import dev.carplaysender.dashboard.oneui.recoilClickable
-import kotlinx.coroutines.delay
+import dev.carplaysender.dashboard.style.Style
+import dev.carplaysender.dashboard.style.pressable
 
 /** Bars of a full mobile signal. */
 private const val SIGNAL_LEVELS = 4
@@ -82,7 +82,7 @@ internal fun Sidebar(host: CarLauncherHost, catalog: AppCatalog?) {
             }
             Spacer(Modifier.weight(1f))
             if (appOpen) {
-                GlyphSlot(painterResource(R.drawable.oui_ic_split_view), if (state.split != null) "Show one app" else "Show two apps", icon, active = state.split != null) {
+                GlyphSlot(AppIcon.SPLIT.painter(on = state.split != null), if (state.split != null) "Show one app" else "Show two apps", icon, active = state.split != null) {
                     if (state.split != null) host.endSplit() else host.show(CarPage.PICK_FOR_SPLIT)
                 }
             }
@@ -90,7 +90,7 @@ internal fun Sidebar(host: CarLauncherHost, catalog: AppCatalog?) {
             if (!appOpen && state.page == CarPage.HOME && (state.onPhone.isEmpty() || !settings.taskbar)) {
                 AppsSlot(icon) { host.show(CarPage.APPS) }
             } else {
-                GlyphSlot(painterResource(R.drawable.oui_fallback_home), "Home", icon, onClick = host::home)
+                GlyphSlot(AppIcon.HOME.painter(), "Home", icon, onClick = host::home)
             }
         }
     }
@@ -106,7 +106,7 @@ private fun Status() {
         }
     }
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(status.time, style = OneUi.type.toolbarTitle, color = OneUi.colors.onSurface, maxLines = 1)
+        Text(status.time, style = Style.type.toolbarTitle, color = Style.colors.onSurface, maxLines = 1)
         Row(
             Modifier.padding(top = 3.dp).semantics { contentDescription = status.description },
             horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically
@@ -119,7 +119,8 @@ private fun Status() {
 
 @Composable
 private fun BatteryGlyph(percent: Int, charging: Boolean) {
-    val color = if (charging) CarColors.Charging else OneUi.colors.onSurface
+    val color = if (charging) CarColors.Charging else Style.colors.onSurface
+    if (Style.expressive) return Icon(MaterialGlyphs.battery(percent, charging), null, Modifier.size(20.dp), tint = color)
     Canvas(Modifier.size(19.dp, 10.dp)) {
         val body = Size(size.width - 2.5.dp.toPx(), size.height)
         val line = 1.2.dp.toPx()
@@ -133,7 +134,8 @@ private fun BatteryGlyph(percent: Int, charging: Boolean) {
 /** Four bars, all dim without a mobile signal. */
 @Composable
 private fun SignalGlyph(level: Int?) {
-    val color = OneUi.colors.onSurface
+    val color = Style.colors.onSurface
+    if (Style.expressive) return Icon(MaterialGlyphs.signal(level ?: 0), null, Modifier.size(16.dp), tint = color)
     Canvas(Modifier.size(14.dp, 10.dp)) {
         val step = size.width / SIGNAL_LEVELS
         repeat(SIGNAL_LEVELS) { i ->
@@ -162,9 +164,10 @@ private fun readStatus(context: Context): Status {
 
 @Composable
 private fun AppSlot(app: CarApp, active: Boolean, size: Dp, onClick: () -> Unit) {
+    if (Style.expressive) return ExpressiveAppSlot(app, active, size, onClick)
     val scale by animateFloatAsState(if (active) 1.2f else 1f, tween(OneUiDuration.RecoilRelease, easing = OneUiEasing.Default), label = "active")
     Box(
-        Modifier.size(size).graphicsLayer { scaleX = scale; scaleY = scale }.recoilClickable(RecoilKind.Button, OneUiShapes.TileSmall, onClick = onClick),
+        Modifier.size(size).graphicsLayer { scaleX = scale; scaleY = scale }.pressable(RecoilKind.Button, Style.shapes.tile, onClick = onClick),
         contentAlignment = Alignment.Center
     ) { Image(app.icon, app.label, Modifier.fillMaxSize()) }
 }
@@ -181,15 +184,16 @@ private fun AssistantSlot(catalog: AppCatalog?, assistant: String?, size: Dp, on
     }
     if (app != null) AppSlot(app, active = false, size, onClick)
     else if (ownIcon != null) AppSlot(CarApp("Assistant", assistant.orEmpty(), "", ownIcon), active = false, size, onClick)
-    else GlyphSlot(painterResource(R.drawable.oui_tw_ic_ai_assistant), "Assistant", size, onClick = onClick)
+    else GlyphSlot(AppIcon.ASSISTANT.painter(), "Assistant", size, onClick = onClick)
 }
 
 /** All apps, with the four dots of Samsung's drawer. */
 @Composable
 private fun AppsSlot(size: Dp, onClick: () -> Unit) {
+    if (Style.expressive) return ExpressiveGlyphSlot(AppIcon.APPS.painter(), "All apps", size, active = false, onClick)
     Box(
-        Modifier.size(size).clip(OneUiShapes.TileSmall).background(CarColors.Tile).semantics { contentDescription = "All apps" }
-            .recoilClickable(RecoilKind.Button, OneUiShapes.TileSmall, onClick = onClick),
+        Modifier.size(size).clip(Style.shapes.tile).background(CarColors.Tile).semantics { contentDescription = "All apps" }
+            .pressable(RecoilKind.Button, Style.shapes.tile, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
         val dots = DRAWER_DOTS + CarColors.LastDrawerDot
@@ -206,9 +210,10 @@ private val DRAWER_DOTS = listOf(Color(0xFF4D9BFF), Color(0xFF5BD67A), Color(0xF
 
 @Composable
 private fun GlyphSlot(icon: Painter, label: String, size: Dp, active: Boolean = false, onClick: () -> Unit) {
+    if (Style.expressive) return ExpressiveGlyphSlot(icon, label, size, active, onClick)
     Box(
-        Modifier.size(size).clip(OneUiShapes.TileSmall).background(if (active) OneUi.colors.accent else CarColors.Tile)
-            .recoilClickable(RecoilKind.Button, OneUiShapes.TileSmall, onClick = onClick),
+        Modifier.size(size).clip(Style.shapes.tile).background(if (active) Style.colors.accent else CarColors.Tile)
+            .pressable(RecoilKind.Button, Style.shapes.tile, onClick = onClick),
         contentAlignment = Alignment.Center
-    ) { Icon(icon, label, tint = if (active) Color.White else OneUi.colors.onSurface, modifier = Modifier.fillMaxSize(0.56f)) }
+    ) { Icon(icon, label, tint = if (active) Style.onAccent else Style.colors.onSurface, modifier = Modifier.fillMaxSize(0.56f)) }
 }

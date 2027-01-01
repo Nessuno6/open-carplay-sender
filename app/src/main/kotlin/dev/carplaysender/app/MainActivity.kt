@@ -19,6 +19,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.FileProvider
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -29,7 +30,8 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import dev.carplaysender.app.preview.AppDisplayActivity
 import dev.carplaysender.app.update.UpdateUiState
-import dev.carplaysender.dashboard.oneui.OneUiTheme
+import dev.carplaysender.dashboard.style.AppTheme
+import dev.carplaysender.launcher.CarPreferences
 import dev.carplaysender.protocol.api.DiscoveredReceiver
 import dev.carplaysender.shizuku.ShizukuAccess
 import dev.carplaysender.shizuku.ShizukuState
@@ -85,7 +87,8 @@ class MainActivity : ComponentActivity() {
             }
         }
         setContent {
-            OneUiTheme {
+            val settings by CarPreferences.get(this).settings.collectAsStateWithLifecycle()
+            AppTheme(settings.style, dark = isSystemInDarkTheme()) {
                 val stage by controller.stage.collectAsStateWithLifecycle()
                 val target by controller.target.collectAsStateWithLifecycle()
                 val showing by controller.showing.collectAsStateWithLifecycle()

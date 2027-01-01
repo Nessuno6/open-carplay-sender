@@ -1,6 +1,7 @@
 package dev.carplaysender.launcher
 
 import android.graphics.Rect
+import dev.carplaysender.dashboard.style.AppStyle
 import android.media.session.MediaController
 import androidx.compose.ui.graphics.ImageBitmap
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -15,8 +16,6 @@ fun List<String>.withNewest(packageName: String): List<String> = (listOf(package
 /** [ON_PHONE] stands in for an app that left the car screen for the phone. */
 enum class CarPage { HOME, APPS, SETTINGS, PICK_FOR_SPLIT, ON_PHONE }
 
-enum class Place(val query: String) { HOME("home"), WORK("work") }
-
 /**
  * Packages of the apps on screen; [first] is on the left, or on top on a tall screen. With a [third]
  * app, it and [second] share the other side, one above the other (next to each other on a tall screen).
@@ -27,6 +26,7 @@ data class SplitApps(val first: String, val second: String, val third: String? =
 
 data class CarUiState(
     val dark: Boolean = true,
+    val style: AppStyle = AppStyle.ONE_UI,
     val page: CarPage = CarPage.HOME,
     /** Packages of other apps visible on the car display, topmost first. */
     val visibleApps: List<String> = emptyList(),
@@ -41,8 +41,6 @@ data class CarUiState(
     val stacked: Boolean = false,
     /** True while the real map app is placed live beside the home cards on [CarPage.HOME]. */
     val homeMapEmbedded: Boolean = false,
-    /** The bar below the live map shows the shortcuts; if Android refused it, the cards do. */
-    val homeMapFramed: Boolean = false,
     /** Apps that were on the car screen and are open on the phone now, oldest first. Home brings them back. */
     val onPhone: List<String> = emptyList(),
     /** The phone's assistant; null if it has none that listens on request. */
@@ -82,7 +80,6 @@ interface CarLauncherHost {
     fun show(page: CarPage)
     /** The Home key: brings back the apps that left for the phone; without any it shows the home page. */
     fun home()
-    fun navigateTo(place: Place)
     /** Reads the message on screen aloud. */
     fun readMessage()
     fun replyToMessage(text: String)

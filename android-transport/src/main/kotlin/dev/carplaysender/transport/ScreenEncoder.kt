@@ -26,7 +26,7 @@ class ScreenEncoder(display: DisplayConfig, private val video: VideoStream, priv
     init {
         try {
             val fps = display.maxFps.coerceAtMost(60)
-            size = supportedSize(codec.codecInfo.getCapabilitiesForType(MIME).videoCapabilities, display)
+            size = supportedSize(codec.codecInfo.getCapabilitiesForType(MIME).videoCapabilities!!, display)
             val format = MediaFormat.createVideoFormat(MIME, size.width, size.height).apply {
                 setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
                 val bits = size.width.toLong() * size.height * fps * BITS_PER_PIXEL

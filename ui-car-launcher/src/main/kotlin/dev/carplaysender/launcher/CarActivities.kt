@@ -7,11 +7,17 @@ import androidx.activity.addCallback
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.Composable
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import dev.carplaysender.dashboard.oneui.OneUiTheme
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import dev.carplaysender.dashboard.style.AppStyle
+import dev.carplaysender.dashboard.style.AppTheme
 
 /** A window of the launcher. Meaningless without a car display, so it closes when there is none. */
 abstract class CarActivity : ComponentActivity() {
@@ -23,9 +29,16 @@ abstract class CarActivity : ComponentActivity() {
             val host by CarLauncher.host.collectAsStateWithLifecycle()
             val catalog by AppCatalog.current.collectAsStateWithLifecycle()
             host?.let { current ->
-                val dark = current.state.map { it.dark }.collectAsStateWithLifecycle(current.state.value.dark).value
-                LaunchedEffect(dark) { if (!seeThrough) window.setBackgroundDrawable(ColorDrawable(carPageColor(dark))) }
-                OneUiTheme(darkTheme = dark) { Content(current, catalog) }
+                val look by remember(current) { current.state.map { it.style to it.dark }.distinctUntilChanged() }
+                    .collectAsStateWithLifecycle(current.state.value.let { it.style to it.dark })
+                val (style, dark) = look
+                val context = LocalContext.current
+                LaunchedEffect(look) { if (!seeThrough) window.setBackgroundDrawable(ColorDrawable(serviceColors(context, style, dark).page)) }
+                AppTheme(style, dark, car = true) {
+                    val scheme = MaterialTheme.colorScheme
+                    val palette = remember(scheme, style) { if (style == AppStyle.EXPRESSIVE) expressivePalette(scheme) else null }
+                    CompositionLocalProvider(LocalExpressivePalette provides palette) { Content(current, catalog) }
+                }
             }
         }
     }

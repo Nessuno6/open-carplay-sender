@@ -49,12 +49,13 @@ interface ICarDisplayService {
     boolean resize(int displayId, int taskId, in Rect bounds) = 10;
 
     /**
-     * Starts the phone's assistant listening. It picks a display itself, so if it opens on the
+     * Starts an assistant listening: the phone's own if action is empty, else the given activity, where
+     * listener is the app that records for it. It picks a display itself, so if it opens on the
      * phone it is moved to the car display. Returns once it is there; false if it never appeared.
      * Assistants use a screenshot of the phone as their background, which looks wrong on the car.
      * Without it they are see-through; Android's setting for it is turned off for that moment.
      */
-    boolean startAssistant(int displayId, String packageName, String className, in Rect bounds, boolean screenshot) = 11;
+    boolean startAssistant(int displayId, String packageName, String className, String action, String listener, in Rect bounds, boolean screenshot) = 11;
 
     /** The media session that is playing, else the most recent one, else null. */
     @nullable MediaSession.Token mediaSession() = 9;
@@ -113,6 +114,13 @@ interface ICarDisplayService {
     /** Gives several windows new bounds in one step. Windows that are gone are left out. */
     void arrange(int displayId, in int[] taskIds, in Rect[] bounds) = 24;
 
-    /** A coloured light around the edge of the display, while the assistant is there. */
-    void glow(int displayId, boolean on) = 25;
+    /** A coloured light on the display while the assistant listens; one of the LIGHT constants. */
+    void glow(int displayId, int light) = 25;
+
+    const int LIGHT_OFF = 0;
+    const int LIGHT_AROUND = 1;
+    const int LIGHT_FROM_BELOW = 2;
+
+    /** Whether this app is recording, which tells when an assistant listens that has no window on the car display. */
+    boolean isListening(String packageName) = 26;
 }

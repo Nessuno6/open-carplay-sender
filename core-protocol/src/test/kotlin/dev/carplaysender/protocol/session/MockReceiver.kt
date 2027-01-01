@@ -89,9 +89,12 @@ class MockReceiver(private val setupCode: String = "3939") : AutoCloseable {
         eventSocket!!.getOutputStream().write(eventCipher.encrypt(head.toByteArray() + body))
     }
 
-    fun endSession(reset: Boolean = false) = eventSocket!!.run {
-        if (reset) setSoLinger(true, 0)
-        close()
+    fun endSession(reset: Boolean = false) {
+        awaitEventChannel()
+        eventSocket!!.run {
+            if (reset) setSoLinger(true, 0)
+            close()
+        }
     }
 
     override fun close() = closeables.forEach { runCatching { it.close() } }

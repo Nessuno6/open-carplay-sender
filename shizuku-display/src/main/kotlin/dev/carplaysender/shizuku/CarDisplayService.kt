@@ -1,5 +1,6 @@
 package dev.carplaysender.shizuku
 
+import android.app.AppOpsManager
 import android.annotation.SuppressLint
 import android.app.ActivityManager
 import android.app.ActivityOptions
@@ -225,8 +226,8 @@ class CarDisplayService(private val base: Context) : ICarDisplayService.Stub() {
     }
 
     @Synchronized
-    override fun glow(displayId: Int, on: Boolean) {
-        if (find(displayId) != null) overlay?.glow(on)
+    override fun glow(displayId: Int, light: Int) {
+        if (find(displayId) != null) overlay?.glow(light)
     }
 
     override fun arrange(displayId: Int, taskIds: IntArray, bounds: Array<Rect>): Unit = reporting("arrange") {
@@ -318,10 +319,63 @@ class CarDisplayService(private val base: Context) : ICarDisplayService.Stub() {
         true
     }
 
-    override fun startAssistant(displayId: Int, packageName: String, className: String, bounds: Rect, screenshot: Boolean): Boolean = reporting("startAssistant") {
+    override fun isListening(packageName: String): Boolean {
+        val token = Binder.clearCallingIdentity()
+        return try {
+            shell.getSystemService(AppOpsManager::class.java).isOpActive(AppOpsManager.OPSTR_RECORD_AUDIO, shell.packageManager.getPackageUid(packageName, 0), packageName)
+        } catch (e: Exception) {
+            ServiceLog.w(TAG, "Could not tell whether $packageName listens", e)
+            false
+        } finally {
+            Binder.restoreCallingIdentity(token)
+        }
+    }
+
+    override fun startAssistant(
+        displayId: Int, packageName: String, className: String, action: String, listener: String, bounds: Rect, screenshot: Boolean
+    ): Boolean = reporting("startAssistant") {
         checkNotNull(find(displayId)) { "The car display is gone" }
-        if (screenshot) startAssistant(displayId, packageName, className, bounds)
-        else assistScreenshot.without { startAssistant(displayId, packageName, className, bounds) }
+        when {
+            action.isNotEmpty() -> startOtherAssistant(displayId, ComponentName(packageName, className), action, listener, bounds)
+            screenshot -> startAssistant(displayId, packageName, className, bounds)
+            else -> assistScreenshot.without { startAssistant(displayId, packageName, className, bounds) }
+        }
+    }
+
+    /** One that is not the phone's own. It can be told where to open, but may still choose the phone. */
+    private fun startOtherAssistant(displayId: Int, activity: ComponentName, action: String, listener: String, bounds: Rect): Boolean {
+        val token = Binder.clearCallingIdentity()
+        try {
+            val already = (tasks(Display.DEFAULT_DISPLAY) + tasks(displayId)).map { it.taskId }
+            val options = ActivityOptions.makeBasic().setLaunchDisplayId(displayId).setLaunchBounds(bounds).toBundle()
+            val result = startActivity(Intent(action).setComponent(activity).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), options)
+            ServiceLog.i(TAG, "Asked ${activity.flattenToShortString()} to listen on $displayId: $result")
+            if (result < 0) return false
+            // The same app may be open as an ordinary one too, which has to stay where it is.
+            fun List<ActivityManager.RunningTaskInfo>.listening() =
+                firstOrNull { it.component?.packageName == activity.packageName && (it.taskId !in already || it.component == activity) }
+            var seen = 0
+            repeat(ASSISTANT_CHECKS) {
+                Thread.sleep(ASSISTANT_CHECK_MS)
+                // Bixby shows its bar on the phone, whatever it is told.
+                if (seen == 0 && it % ASSISTANT_SETTLED == 0 && isListening(listener)) return true
+                val onPhone = tasks(Display.DEFAULT_DISPLAY).listening()
+                val task = onPhone ?: tasks(displayId).listening()
+                // Some only hand over to another window at first.
+                seen = if (task != null) seen + 1 else 0
+                if (task != null && seen >= ASSISTANT_SETTLED) {
+                    if (onPhone != null) {
+                        Class.forName("android.app.IActivityTaskManager").getMethod("moveRootTaskToDisplay", Int::class.java, Int::class.java)
+                            .invoke(taskService(), onPhone.taskId, displayId)
+                    }
+                    floatInFront(task, bounds)
+                    return true
+                }
+            }
+            return isListening(listener)
+        } finally {
+            Binder.restoreCallingIdentity(token)
+        }
     }
 
     private fun startAssistant(displayId: Int, packageName: String, className: String, bounds: Rect): Boolean {
@@ -559,6 +613,7 @@ class CarDisplayService(private val base: Context) : ICarDisplayService.Stub() {
         const val MAX_PHONE_TASKS = 200
         const val ASSISTANT_CHECKS = 40
         const val ASSISTANT_CHECK_MS = 75L
+        const val ASSISTANT_SETTLED = 4
         const val IME_POLICY_LOCAL = 0
         val CALL_MODES = setOf(AudioManager.MODE_RINGTONE, AudioManager.MODE_IN_CALL, AudioManager.MODE_IN_COMMUNICATION)
 

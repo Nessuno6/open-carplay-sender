@@ -1,16 +1,20 @@
 package dev.carplaysender.launcher
 
+import android.content.Context
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.dp
-import dev.carplaysender.dashboard.oneui.OneUi
 import dev.carplaysender.dashboard.oneui.OneUiGray
+import dev.carplaysender.dashboard.style.AppStyle
+import dev.carplaysender.dashboard.style.Style
+import dev.carplaysender.dashboard.style.expressiveScheme
 
 /** Colours of the car screen that the One UI tokens lack. */
 @Immutable
@@ -65,12 +69,19 @@ private val LightPalette = CarPalette(
     Rim = Color(0x1A000000)
 )
 
+/** Material's palette comes from the wallpaper, so it is made for each window; null in One UI. */
+internal val LocalExpressivePalette = staticCompositionLocalOf<CarPalette?> { null }
+
 internal val CarColors: CarPalette
-    @Composable @ReadOnlyComposable get() = if (OneUi.colors.isDark) DarkPalette else LightPalette
+    @Composable @ReadOnlyComposable get() = LocalExpressivePalette.current ?: if (Style.colors.isDark) DarkPalette else LightPalette
 
 /** The same colours for what the Shizuku service draws. */
-fun carPageColor(dark: Boolean): Int = (if (dark) DarkPalette else LightPalette).Page.toArgb()
-fun carCardColor(dark: Boolean): Int = (if (dark) DarkPalette else LightPalette).Card.toArgb()
+class ServiceColors(val page: Int, val card: Int)
+
+fun serviceColors(context: Context, style: AppStyle, dark: Boolean): ServiceColors {
+    val palette = if (style == AppStyle.EXPRESSIVE) expressivePalette(expressiveScheme(context, dark)) else if (dark) DarkPalette else LightPalette
+    return ServiceColors(palette.Page.toArgb(), palette.Card.toArgb())
+}
 
 /** When the car screen is light. [AUTO] does what the car asks for, or is like the phone if the car says nothing. */
 enum class CarLook {
@@ -92,12 +103,9 @@ object CarDimens {
     val AppRadius = 26.dp
     /** Around the assistant, which lies over the apps. Wide enough to hide its square corners. */
     val AssistantFrame = 8.dp
-    /** The edge above the live map that gives its card round corners; as high as they need. */
-    val MapTop = Radius
-    /** The bar below the live map, with the shortcuts. */
-    val MapBar = 66.dp
     /** The bar itself is this less the gap above and the margin below, which ends level with the sidebar. */
     val Taskbar = 68.dp
     val TaskbarGap = 6.dp
     internal val Panel = RoundedCornerShape(Radius)
+    internal val ExpressivePanel = RoundedCornerShape(32.dp)
 }

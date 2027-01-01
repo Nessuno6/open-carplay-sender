@@ -34,7 +34,9 @@ internal class CarOverlay(private val displayId: Int, private val width: Int, pr
     private val corners = Layer("CarCorners", TOP)
     private val cards = Layer("CarCards", TOP + 1)
     private val light = Layer("CarGlow", TOP + 2, GLOW_SCALE)
-    private val glowPainter by lazy { GlowPainter(width / GLOW_SCALE, height / GLOW_SCALE) }
+    private val around by lazy { GlowPainter(width / GLOW_SCALE, height / GLOW_SCALE) }
+    private val fromBelow by lazy { RisingLightPainter(width / GLOW_SCALE, height / GLOW_SCALE) }
+    private var glowPainter: LightPainter? = null
     private val back = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.BLACK }
     private val card = Paint(Paint.ANTI_ALIAS_FLAG)
     private val grip = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
@@ -132,11 +134,18 @@ internal class CarOverlay(private val displayId: Int, private val width: Int, pr
     private var glowStrength = 0f
     private var glowStart = 0L
 
-    fun glow(on: Boolean) = post {
+    /** @param kind one of the LIGHT constants of the service */
+    fun glow(kind: Int) = post {
+        val painter = when (kind) {
+            ICarDisplayService.LIGHT_AROUND -> around
+            ICarDisplayService.LIGHT_FROM_BELOW -> fromBelow
+            else -> null
+        }
         // Enlarging a picture needs Android 13.
-        if (glowing == on || Build.VERSION.SDK_INT < 33) return@post
-        glowing = on
-        if (on && glowStrength == 0f) glowStart = SystemClock.uptimeMillis()
+        if (Build.VERSION.SDK_INT < 33 || glowing == (painter != null) && (painter == null || painter == glowPainter)) return@post
+        glowing = painter != null
+        if (painter != null && (glowStrength == 0f || painter != glowPainter)) glowStart = SystemClock.uptimeMillis()
+        if (painter != null) glowPainter = painter
         handler.removeCallbacks(shine)
         shine.run()
     }
@@ -148,7 +157,7 @@ internal class CarOverlay(private val displayId: Int, private val width: Int, pr
             val pause = if (seconds < LIVELY_S || !glowing) 33L else 66L
             glowStrength = (glowStrength + (if (glowing) pause / GLOW_IN_MS else -pause / GLOW_OUT_MS)).coerceIn(0f, 1f)
             if (glowStrength == 0f) return light.hide()
-            light.draw(glowStrength) { glowPainter.paint(it, seconds) }
+            light.draw(glowStrength) { glowPainter?.paint(it, seconds) }
             handler.postDelayed(this, pause)
         }
     }

@@ -1,5 +1,7 @@
 package dev.carplaysender.app
 
+import dev.carplaysender.launcher.CarPreferences
+import dev.carplaysender.dashboard.style.AppIcon
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -84,7 +86,7 @@ class SenderService : Service() {
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         val stop = PendingIntent.getService(this, 1, Intent(this, SenderService::class.java), PendingIntent.FLAG_IMMUTABLE)
         return Notification.Builder(this, CHANNEL)
-            .setSmallIcon(R.drawable.oui_list_ic_car)
+            .setSmallIcon(AppIcon.CAR.id(CarPreferences.get(this).settings.value.style, on = true))
             .setContentTitle(getString(R.string.app_name))
             .setContentText(text)
             .setContentIntent(open)

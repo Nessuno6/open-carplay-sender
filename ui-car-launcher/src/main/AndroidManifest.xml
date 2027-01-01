@@ -11,6 +11,8 @@
     <queries>
         <!-- For its icon; it may have no launcher entry. -->
         <package android:name="com.samsung.android.bixby.agent" />
+        <package android:name="com.samsung.android.bixby.wakeup" />
+        <package android:name="com.google.android.googlequicksearchbox" />
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
@@ -21,6 +23,9 @@
         </intent>
         <intent>
             <action android:name="android.intent.action.VOICE_COMMAND" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VOICE_ASSIST" />
         </intent>
         <intent>
             <action android:name="android.media.browse.MediaBrowserService" />
@@ -103,7 +108,7 @@
             android:theme="@style/Theme.Car">
             <layout android:minWidth="48dp" android:minHeight="48dp" />
         </activity>
-        <!-- Narrow windows: the edges of the live map's card, and the taskbar. Protected like the ones above. -->
+        <!-- Narrow windows: the margins of the live map, and the taskbar. Protected like the ones above. -->
         <activity
             android:name=".MapTopActivity"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|uiMode|keyboard|keyboardHidden|navigation|touchscreen"
@@ -114,7 +119,7 @@
             android:resizeableActivity="true"
             android:taskAffinity="dev.carplaysender.car.maptop"
             android:theme="@style/Theme.Car.Handle">
-            <layout android:minWidth="16dp" android:minHeight="16dp" />
+            <layout android:minWidth="16dp" android:minHeight="8dp" />
         </activity>
         <activity
             android:name=".MapBarActivity"
@@ -126,7 +131,7 @@
             android:resizeableActivity="true"
             android:taskAffinity="dev.carplaysender.car.mapbar"
             android:theme="@style/Theme.Car.Handle">
-            <layout android:minWidth="16dp" android:minHeight="16dp" />
+            <layout android:minWidth="16dp" android:minHeight="8dp" />
         </activity>
         <activity
             android:name=".TaskbarActivity"

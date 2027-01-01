@@ -1,5 +1,6 @@
 package dev.carplaysender.launcher
 
+import androidx.compose.runtime.withFrameNanos
 import android.graphics.Bitmap
 import android.os.SystemClock
 import androidx.compose.animation.core.animateFloatAsState
@@ -34,12 +35,12 @@ import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import dev.carplaysender.dashboard.oneui.OneUi
-import dev.carplaysender.dashboard.oneui.OneUiDuration
-import dev.carplaysender.dashboard.oneui.OneUiEasing
 import kotlinx.coroutines.delay
 import kotlin.math.PI
 import kotlin.math.sin
+import dev.carplaysender.dashboard.oneui.OneUiDuration
+import dev.carplaysender.dashboard.oneui.OneUiEasing
+import dev.carplaysender.dashboard.style.Style
 
 /*
  * The progress bar of One UI 9's media player. Sizes and colours are measured from the quick panel
@@ -59,25 +60,35 @@ internal fun MediaProgress(progress: TrackProgress, art: ImageBitmap?, moving: B
             delay(1000 - value % 1000)
         }
     }
-    val fallback = OneUi.colors.accent
+    val fallback = Style.colors.accent
     val color = remember(art, fallback) { art?.let { vividColor(it.asAndroidBitmap()) }?.let(::Color) ?: fallback }
     val swell by animateFloatAsState(if (moving) 1f else 0f, tween(OneUiDuration.RecoilRelease, easing = OneUiEasing.Default), label = "waves")
     var seconds by remember { mutableFloatStateOf(0f) }
     LaunchedEffect(moving) {
-        // Every new picture has to be encoded and sent to the car, so no faster than these slow waves need.
-        while (moving) {
-            delay(WAVE_FRAME_MS)
-            seconds += WAVE_FRAME_MS / 1000f
+        // In step with the display and by the real time, or the waves would jerk. No more often than a
+        // car shows pictures, because each has to be encoded.
+        var last = 0L
+        while (moving) withFrameNanos { now ->
+            if (last == 0L) last = now
+            if (now - last >= WAVE_FRAME_NANOS) {
+                seconds += ((now - last) / 1e9f).coerceAtMost(.1f)
+                last = now
+            }
         }
     }
     val fraction = position.toFloat() / progress.durationMs
     Column(Modifier.fillMaxWidth().padding(top = 2.dp).semantics(mergeDescendants = true) { progressBarRangeInfo = ProgressBarRangeInfo(fraction, 0f..1f) }) {
-        val trackColor = if (OneUi.colors.isDark) Color.White.copy(alpha = .4f) else Color.Black.copy(alpha = .14f)
-        val timeColor = if (OneUi.colors.isDark) Color(0xB3FAFAFA) else OneUi.colors.onSurfaceVariant
-        Canvas(Modifier.fillMaxWidth().height(24.dp)) { drawBar(fraction, color, trackColor, swell, seconds) }
+        val wavy = Style.expressive
+        val accent = Style.colors.accent
+        val wavyTrack = accent.copy(alpha = .24f)
+        val trackColor = if (Style.colors.isDark) Color.White.copy(alpha = .4f) else Color.Black.copy(alpha = .14f)
+        val timeColor = if (Style.colors.isDark) Color(0xB3FAFAFA) else Style.colors.onSurfaceVariant
+        Canvas(Modifier.fillMaxWidth().height(24.dp)) {
+            if (wavy) drawWavyBar(fraction, accent, wavyTrack, swell, seconds) else drawBar(fraction, color, trackColor, swell, seconds)
+        }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(trackTime(position), style = OneUi.type.caption, color = timeColor, maxLines = 1)
-            Text(trackTime(progress.durationMs), style = OneUi.type.caption, color = timeColor, maxLines = 1)
+            Text(trackTime(position), style = Style.type.caption, color = timeColor, maxLines = 1)
+            Text(trackTime(progress.durationMs), style = Style.type.caption, color = timeColor, maxLines = 1)
         }
     }
 }
@@ -154,4 +165,5 @@ internal fun vividColor(art: Bitmap): Int? {
 
 private const val HUES = 24
 private const val WAVE_STEPS = 48
-private const val WAVE_FRAME_MS = 50L
+/** 30 a second, with room for a display that is a little early. */
+private const val WAVE_FRAME_NANOS = 31_000_000L

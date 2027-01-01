@@ -45,16 +45,15 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.unit.dp
-import dev.carplaysender.dashboard.oneui.OneUi
-import dev.carplaysender.dashboard.oneui.OneUiCapsuleButton
-import dev.carplaysender.dashboard.oneui.OneUiShapes
-import dev.carplaysender.dashboard.oneui.OneUiStatTile
-import dev.carplaysender.dashboard.oneui.OneUiTheme
 import kotlinx.coroutines.delay
 import java.text.DateFormat
 import java.util.Date
 import kotlin.math.cos
 import kotlin.math.sin
+import dev.carplaysender.dashboard.style.ActionButton
+import dev.carplaysender.dashboard.style.AppTheme
+import dev.carplaysender.dashboard.style.Style
+import dev.carplaysender.dashboard.oneui.OneUiStatTile
 
 /** The picture sent to the car: a clock, session details and a pad for checking touch. */
 @OptIn(ExperimentalComposeUiApi::class)
@@ -62,8 +61,8 @@ import kotlin.math.sin
 fun CarDashboard(state: DashboardState) {
     val inputMode = LocalInputModeManager.current
     SideEffect { state.leaveTouchMode = { inputMode.requestInputMode(InputMode.Keyboard) } }
-    OneUiTheme(darkTheme = state.night) {
-        BoxWithConstraints(Modifier.fillMaxSize().background(OneUi.colors.background).padding(16.dp)) {
+    AppTheme(state.style, dark = state.night, car = true) {
+        BoxWithConstraints(Modifier.fillMaxSize().background(Style.colors.background).padding(16.dp)) {
             if (maxWidth >= 600.dp) {
                 Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Tiles(state, Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState()))
@@ -105,20 +104,20 @@ private fun Tiles(state: DashboardState, modifier: Modifier) {
             OneUiStatTile("Button presses", "${state.taps}", modifier = Modifier.weight(1f))
         }
         Column(
-            Modifier.fillMaxWidth().clip(OneUiShapes.Card).background(OneUi.colors.surface).padding(18.dp),
+            Modifier.fillMaxWidth().clip(Style.shapes.card).background(Style.colors.surface).padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Column {
-                Text(state.receiverName, style = OneUi.type.listPrimary, color = OneUi.colors.onSurface)
-                Text(state.displaySummary, style = OneUi.type.listSecondary, color = OneUi.colors.onSurfaceVariant)
+                Text(state.receiverName, style = Style.type.listPrimary, color = Style.colors.onSurface)
+                Text(state.displaySummary, style = Style.type.listSecondary, color = Style.colors.onSurfaceVariant)
                 Spacer(Modifier.height(4.dp))
-                Text("Last key or knob: ${state.lastInput}", style = OneUi.type.listSecondary, color = OneUi.colors.onSurfaceVariant)
+                Text("Last key or knob: ${state.lastInput}", style = Style.type.listSecondary, color = Style.colors.onSurfaceVariant)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OneUiCapsuleButton("Count a press", Modifier.weight(1f)) { state.taps++ }
-                OneUiCapsuleButton(if (state.night) "Use light" else "Use dark", Modifier.weight(1f)) { state.night = !state.night }
+                ActionButton("Count a press", Modifier.weight(1f)) { state.taps++ }
+                ActionButton(if (state.night) "Use light" else "Use dark", Modifier.weight(1f)) { state.night = !state.night }
             }
-            OneUiCapsuleButton(if (state.motionTest) "Stop motion test" else "Start motion test", Modifier.fillMaxWidth()) {
+            ActionButton(if (state.motionTest) "Stop motion test" else "Start motion test", Modifier.fillMaxWidth()) {
                 state.motionTest = !state.motionTest
             }
         }
@@ -133,8 +132,8 @@ private fun TestPad(state: DashboardState, modifier: Modifier) = if (state.motio
 private fun MotionPad(modifier: Modifier) {
     val turn by rememberInfiniteTransition(label = "motion test")
         .animateFloat(0f, 1f, infiniteRepeatable(tween(2_000, easing = LinearEasing)), label = "turn")
-    val ink = OneUi.colors.accent
-    Canvas(modifier.clip(OneUiShapes.Card).background(OneUi.colors.surface)) {
+    val ink = Style.colors.accent
+    Canvas(modifier.clip(Style.shapes.card).background(Style.colors.surface)) {
         val angle = turn * 2 * Math.PI
         val radius = size.minDimension * 0.35f
         drawCircle(ink, 28.dp.toPx(), center + Offset((cos(angle) * radius).toFloat(), (sin(angle) * radius).toFloat()))
@@ -149,13 +148,13 @@ private class FingerTrail(val pointer: PointerId) {
 @Composable
 private fun TouchPad(modifier: Modifier) {
     val strokes = remember { mutableStateListOf<FingerTrail>() }
-    val colors = OneUi.colors
+    val colors = Style.colors
     val inks = listOf(colors.accent, colors.positive)
-    Box(modifier.clip(OneUiShapes.Card).background(colors.surface)) {
+    Box(modifier.clip(Style.shapes.card).background(colors.surface)) {
         if (strokes.isEmpty()) {
             Column(Modifier.padding(18.dp)) {
-                Text("Touch test", style = OneUi.type.sectionHeader, color = colors.onSurface)
-                Text("Draw here with one or two fingers.", style = OneUi.type.listSecondary, color = colors.onSurfaceVariant)
+                Text("Touch test", style = Style.type.sectionHeader, color = colors.onSurface)
+                Text("Draw here with one or two fingers.", style = Style.type.listSecondary, color = colors.onSurfaceVariant)
             }
         }
         Canvas(

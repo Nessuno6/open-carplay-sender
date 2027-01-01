@@ -7,14 +7,12 @@ import android.net.Uri
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -31,12 +29,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import dev.carplaysender.dashboard.oneui.OneUi
-import dev.carplaysender.dashboard.oneui.OneUiCardGroup
-import dev.carplaysender.dashboard.oneui.OneUiListRow
-import dev.carplaysender.dashboard.oneui.OneUiTextButton
-import dev.carplaysender.dashboard.oneui.OneUiTickOption
-import dev.carplaysender.dashboard.oneui.OneUiTickRow
 import dev.carplaysender.launcher.CarPreferences
 import dev.carplaysender.launcher.Combo
 import dev.carplaysender.launcher.FAVOURITES_APP
@@ -44,6 +36,12 @@ import dev.carplaysender.launcher.FAVOURITES_PERMISSIONS
 import dev.carplaysender.launcher.mayCall
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import dev.carplaysender.dashboard.style.CardGroup
+import dev.carplaysender.dashboard.style.Choices
+import dev.carplaysender.dashboard.style.ListRow
+import dev.carplaysender.dashboard.style.QuietButton
+import dev.carplaysender.dashboard.style.Style
+import dev.carplaysender.dashboard.style.TickRow
 
 /** Sets up which apps open together from the bar at the bottom of the car screen. */
 @Composable
@@ -66,15 +64,15 @@ internal fun CombosCard() {
     }
     fun change(edit: MutableList<Combo>.() -> Unit) = preferences.update { it.copy(combos = it.combos.toMutableList().apply(edit)) }
 
-    OneUiCardGroup {
+    CardGroup {
         if (!allowed && combos.any { FAVOURITES_APP in it.slots }) {
-            OneUiListRow(
+            ListRow(
                 "Allow favourite contacts", summary = "To show your favourites on the car screen and call them. Nothing leaves your phone.",
                 onClick = { ask.launch(FAVOURITES_PERMISSIONS) }
             )
         }
         combos.forEachIndexed { i, combo ->
-            OneUiListRow(
+            ListRow(
                 combo.slots.joinToString(" + ") { names[it] ?: "Missing app" }, summary = shares(combo),
                 showDivider = open != i, onClick = { open = if (open == i) null else i }
             )
@@ -84,7 +82,7 @@ internal fun CombosCard() {
             }
         }
         if (combos.size < Combo.MOST) {
-            OneUiListRow("Add a combination", summary = "Two or three apps, opened together from the bar at the bottom", showDivider = false) {
+            ListRow("Add a combination", summary = "Two or three apps, opened together from the bar at the bottom", showDivider = false) {
                 open = combos.size
                 change { add(Combo(listOf(Combo.MAP, Combo.MUSIC), 50)) }
             }
@@ -97,31 +95,31 @@ private fun ComboEditor(combo: Combo, names: Map<String, String>, onChange: (Com
     var picking by remember { mutableStateOf<Int?>(null) }
     for (slot in 0..2) {
         val title = when (slot) { 0 -> "Large app"; 1 -> "Second app"; else -> "Third app" }
-        OneUiListRow(title, value = combo.slots.getOrNull(slot)?.let { names[it] ?: "Missing app" } ?: "None", showDivider = false, onClick = { picking = slot })
+        ListRow(title, value = combo.slots.getOrNull(slot)?.let { names[it] ?: "Missing app" } ?: "None", showDivider = false, onClick = { picking = slot })
     }
-    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-        for (share in Combo.SHARES) OneUiTickOption("$share%", ticked = combo.share == share) { onChange(combo.copy(share = share)) }
-        OneUiTextButton("Remove", onClick = onRemove)
+    Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 8.dp), horizontalAlignment = Alignment.End) {
+        Choices(Combo.SHARES.map { it to "$it%" }, combo.share, Modifier.fillMaxWidth()) { onChange(combo.copy(share = it)) }
+        QuietButton("Remove", onClick = onRemove)
     }
     picking?.let { slot ->
         // An app has one window, so it cannot be in two places.
         val choices = names.filterKeys { it !in combo.slots || it == combo.slots.getOrNull(slot) }.toList()
         AlertDialog(
             onDismissRequest = { picking = null },
-            containerColor = OneUi.colors.surface, titleContentColor = OneUi.colors.onSurface,
+            containerColor = Style.colors.surface, titleContentColor = Style.colors.onSurface,
             title = { Text("Choose an app") },
             text = {
                 LazyColumn(Modifier.heightIn(max = 420.dp)) {
-                    if (slot == 2) item { OneUiTickRow("None", ticked = combo.slots.size < 3, single = true) { picking = null; onChange(combo.copy(slots = combo.slots.take(2))) } }
+                    if (slot == 2) item { TickRow("None", ticked = combo.slots.size < 3, single = true) { picking = null; onChange(combo.copy(slots = combo.slots.take(2))) } }
                     items(choices, key = { it.first }) { (id, name) ->
-                        OneUiTickRow(name, ticked = id == combo.slots.getOrNull(slot), single = true) {
+                        TickRow(name, ticked = id == combo.slots.getOrNull(slot), single = true) {
                             picking = null
                             onChange(combo.copy(slots = if (slot < combo.slots.size) combo.slots.toMutableList().apply { set(slot, id) } else combo.slots + id))
                         }
                     }
                 }
             },
-            confirmButton = { OneUiTextButton("Cancel") { picking = null } }
+            confirmButton = { QuietButton("Cancel") { picking = null } }
         )
     }
 }

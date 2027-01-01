@@ -18,10 +18,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import dev.carplaysender.dashboard.oneui.OneUi
-import dev.carplaysender.dashboard.oneui.OneUiShapes
 import dev.carplaysender.dashboard.oneui.RecoilKind
-import dev.carplaysender.dashboard.oneui.recoilClickable
+import dev.carplaysender.dashboard.style.Style
+import dev.carplaysender.dashboard.style.pressable
 
 /** In the place of apps that the user opened on the phone, instead of letting them vanish without a word. */
 @Composable
@@ -33,13 +32,13 @@ internal fun OnPhonePage(host: CarLauncherHost, state: CarUiState, catalog: AppC
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterVertically)
     ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+        if (Style.expressive) ExpressiveAppShape(apps.takeLast(3)) else Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             for (app in apps.takeLast(3)) Image(app.icon, null, Modifier.size(64.dp))
         }
-        Text(onPhoneTitle(apps.map { it.label }), style = OneUi.type.toolbarTitle, color = OneUi.colors.onSurface, textAlign = TextAlign.Center)
+        Text(onPhoneTitle(apps.map { it.label }), style = if (Style.expressive) Style.type.hero else Style.type.toolbarTitle, color = Style.colors.onSurface, textAlign = TextAlign.Center)
         Text(
             if (state.onPhone.size == 1) "Press Home to bring it back" else "Press Home to bring them back",
-            style = OneUi.type.body, color = OneUi.colors.onSurfaceVariant, textAlign = TextAlign.Center
+            style = Style.type.body, color = Style.colors.onSurfaceVariant, textAlign = TextAlign.Center
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Action("Bring back", accent = true, host::home)
@@ -58,8 +57,8 @@ internal fun onPhoneTitle(labels: List<String>): String = when (labels.size) {
 @Composable
 private fun Action(label: String, accent: Boolean, onClick: () -> Unit) {
     Box(
-        Modifier.heightIn(min = 52.dp).clip(OneUiShapes.Capsule).background(if (accent) OneUi.colors.accent else CarColors.Shortcuts)
-            .recoilClickable(RecoilKind.Button, OneUiShapes.Capsule, onClick = onClick).padding(horizontal = 20.dp),
+        Modifier.heightIn(min = 52.dp).clip(Style.shapes.capsule).background(if (accent) Style.colors.accent else CarColors.Shortcuts)
+            .pressable(RecoilKind.Button, Style.shapes.capsule, onClick = onClick).padding(horizontal = 20.dp),
         contentAlignment = Alignment.Center
-    ) { Text(label, style = OneUi.type.button, color = if (accent) Color.White else OneUi.colors.onSurface, maxLines = 1) }
+    ) { Text(label, style = Style.type.button, color = if (accent) Style.onAccent else Style.colors.onSurface, maxLines = 1) }
 }

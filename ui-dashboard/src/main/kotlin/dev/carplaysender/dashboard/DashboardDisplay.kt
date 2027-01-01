@@ -17,6 +17,7 @@ import androidx.savedstate.SavedStateRegistry
 import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
+import dev.carplaysender.dashboard.style.AppStyle
 import dev.carplaysender.display.HidKeyTranslator
 import dev.carplaysender.display.HidTouchTranslator
 import dev.carplaysender.protocol.api.DisplayConfig
@@ -41,7 +42,8 @@ class DashboardDisplay(
     private val pictureWidth: Int,
     private val pictureHeight: Int,
     private val receiverName: String,
-    private val night: Boolean
+    private val night: Boolean,
+    private val style: AppStyle
 ) : DisplaySource {
     override val sourceId = "dashboard"
 
@@ -58,7 +60,7 @@ class DashboardDisplay(
             DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY or DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION
         )
         display = virtual
-        val state = DashboardState(receiverName, "${config.widthPixels} × ${config.heightPixels}, up to ${config.maxFps} fps", night)
+        val state = DashboardState(receiverName, "${config.widthPixels} × ${config.heightPixels}, up to ${config.maxFps} fps", night, style)
         window = DashboardWindow(context, virtual.display, state).also { it.show() }
     }
 

@@ -25,10 +25,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import dev.carplaysender.dashboard.oneui.OneUi
-import dev.carplaysender.dashboard.oneui.OneUiShapes
 import dev.carplaysender.dashboard.oneui.RecoilKind
-import dev.carplaysender.dashboard.oneui.recoilClickable
+import dev.carplaysender.dashboard.style.Style
+import dev.carplaysender.dashboard.style.pressable
 
 /** What the car screen shows of a new message. Its text is only here if the user wants to see it. */
 data class CarMessage(
@@ -82,7 +81,7 @@ internal fun MessageAlert(host: CarLauncherHost, message: CarMessage, app: CarAp
             Column(Modifier.weight(1f)) {
                 Text(
                     if (message.group != null) "${message.sender} · ${message.group}" else message.sender,
-                    style = OneUi.type.toolbarTitle, color = OneUi.colors.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis
+                    style = Style.type.toolbarTitle, color = Style.colors.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     when (message.state) {
@@ -92,7 +91,7 @@ internal fun MessageAlert(host: CarLauncherHost, message: CarMessage, app: CarAp
                         CarMessage.State.SENT -> "Reply sent"
                         CarMessage.State.FAILED -> "That did not work. Please use the phone when parked."
                     },
-                    style = OneUi.type.body, color = OneUi.colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis
+                    style = Style.type.body, color = Style.colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis
                 )
             }
         }
@@ -112,8 +111,8 @@ internal fun MessageAlert(host: CarLauncherHost, message: CarMessage, app: CarAp
 @Composable
 private fun Choice(label: String, accent: Boolean, onClick: () -> Unit) {
     Box(
-        Modifier.heightIn(min = 52.dp).clip(OneUiShapes.Capsule).background(if (accent) OneUi.colors.accent else CarColors.Shortcuts)
-            .recoilClickable(RecoilKind.Button, OneUiShapes.Capsule, onClick = onClick).padding(horizontal = 20.dp),
+        Modifier.heightIn(min = 52.dp).clip(Style.shapes.capsule).background(if (accent) Style.colors.accent else CarColors.Shortcuts)
+            .pressable(RecoilKind.Button, Style.shapes.capsule, onClick = onClick).padding(horizontal = 20.dp),
         contentAlignment = Alignment.Center
-    ) { Text(label, style = OneUi.type.button, color = if (accent) Color.White else OneUi.colors.onSurface, maxLines = 1) }
+    ) { Text(label, style = Style.type.button, color = if (accent) Style.onAccent else Style.colors.onSurface, maxLines = 1) }
 }

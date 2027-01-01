@@ -17,8 +17,7 @@ import dev.carplaysender.launcher.CarPage
 import dev.carplaysender.launcher.CarPreferences
 import dev.carplaysender.launcher.CarUiState
 import androidx.compose.ui.graphics.asAndroidBitmap
-import dev.carplaysender.launcher.carCardColor
-import dev.carplaysender.launcher.carPageColor
+import dev.carplaysender.launcher.serviceColors
 import dev.carplaysender.launcher.CarDimens
 import dev.carplaysender.launcher.roundCorners
 import dev.carplaysender.launcher.Combo
@@ -31,11 +30,12 @@ import dev.carplaysender.launcher.HomeActivity
 import dev.carplaysender.launcher.CarMessage
 import dev.carplaysender.launcher.MapBarActivity
 import dev.carplaysender.launcher.MessageAlertActivity
+import dev.carplaysender.launcher.AssistantLight
+import dev.carplaysender.launcher.Assistants
 import dev.carplaysender.launcher.assistant
 import dev.carplaysender.launcher.messageAlert
 import dev.carplaysender.launcher.MapTopActivity
 import dev.carplaysender.launcher.TaskbarActivity
-import dev.carplaysender.launcher.Place
 import dev.carplaysender.launcher.SMALLEST_SIDE
 import dev.carplaysender.launcher.SideHandleActivity
 import dev.carplaysender.launcher.SidebarActivity
@@ -72,6 +72,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -121,14 +122,14 @@ class AppsCarScreen(
     private val taskbar = ComponentName(context, TaskbarActivity::class.java)
     private val messageAlert = ComponentName(context, MessageAlertActivity::class.java)
     /** Windows that take no keys, so the knob skips them. */
-    private val keyless = setOf(handle, sideHandle, mapTop, taskbar)
-    private val assistant = findAssistant()
-    val assistantPackage: String? get() = assistant?.packageName
+    private val keyless = setOf(handle, sideHandle, mapTop, mapBar, taskbar)
+    private val assistants = Assistants.installed(context)
+    private val assistant get() = Assistants.choose(assistants, CarPreferences.get(context).settings.value.assistant)
 
     override suspend fun start(config: DisplayConfig) {
         layout = CarLauncher.layout(config.widthPixels, config.heightPixels, config.densityDpi, CarPreferences.get(context).settings.value.taskbar)
         gap = (SplitHandleActivity.GAP.value * config.densityDpi / 160).roundToInt()
-        _state.update { it.copy(stacked = layout.stacked, dark = isDark(), assistant = assistant?.packageName) }
+        _state.update { it.copy(stacked = layout.stacked, dark = isDark(), style = style(), assistant = assistant?.packageName) }
         display.start(config)
         CarLauncher.host.value = this
         try {
@@ -149,7 +150,10 @@ class AppsCarScreen(
             }
         }
         scope.launch { followDrag() }
-        scope.launch { CarPreferences.get(context).settings.map { it.look }.distinctUntilChanged().collect { updateLook() } }
+        scope.launch { CarPreferences.get(context).settings.map { it.look to it.style }.distinctUntilChanged().collect { mutex.withLock { attempt("change the look") { updateLook() } } } }
+        scope.launch {
+            CarPreferences.get(context).settings.map { it.assistant }.distinctUntilChanged().collect { _state.update { it.copy(assistant = assistant?.packageName) } }
+        }
         scope.launch { CarMessages.incoming.collect(::announce) }
         scope.launch {
             CarMessages.removed.collect { key ->
@@ -185,7 +189,7 @@ class AppsCarScreen(
 
     /** Windows of apps, topmost first. Those behind the home page are open, but nobody can see them. */
     private fun appWindows(all: List<CarWindow>) =
-        all.takeWhile { it.activity != home }.filter { it.app != context.packageName && !isAssistantOverlay(it.app) }
+        all.takeWhile { it.activity != home }.filter { it.app != context.packageName && !isAssistantOverlay(it) }
 
     /** @param afterCommand the user just did something on the car, which a notice must not cover. */
     private suspend fun refresh(afterCommand: Boolean = false) {
@@ -205,15 +209,15 @@ class AppsCarScreen(
         if (embedded != null) {
             val mapWindow = all.firstOrNull { it.app == embedded }
             val intruding = all.takeWhile { it.activity != home && it.app != embedded }
-                .filter { it.app != context.packageName && !isAssistantOverlay(it.app) }
+                .filter { it.app != context.packageName && !isAssistantOverlay(it) }
             if (intruding.isNotEmpty() || mapWindow == null) {
                 // Another app opened on top, or the map exited: leave embedded-home mode cleanly.
                 embeddedMapApp = null
-                _state.update { it.copy(homeMapEmbedded = false, homeMapFramed = false) }
+                _state.update { it.copy(homeMapEmbedded = false) }
                 all.firstOrNull { it.activity == home }?.let { display.resize(it, layout.content) }
             } else {
                 // Keep the map inside its card.
-                val place = layout.homeMapSplit()?.let { if (_state.value.homeMapFramed) it.map else it.card }
+                val place = layout.homeMapSplit()?.map
                 if (place != null && mapWindow.bounds != place) display.resize(mapWindow, place)
                 awayApps.seen(listOf(PlacedApp(embedded, mapWindow.taskId, CarPlace.HomeMap)))
                 val token = display.mediaSession()
@@ -349,7 +353,7 @@ class AppsCarScreen(
     private suspend fun cover(split: SplitApps, share: Float, sideShare: Float = side, withIcons: Boolean = true) {
         val parts = layout.split(split, share, gap, sideShare)
         val icons = if (withIcons) split.all.mapNotNull { iconOf(it)?.asAndroidBitmap() } else null
-        display.cover(layout.content, split.all.map { parts.of(split, it)!! }, icons?.takeIf { it.size == split.all.size }, carCardColor(_state.value.dark))
+        display.cover(layout.content, split.all.map { parts.of(split, it)!! }, icons?.takeIf { it.size == split.all.size }, colors().card)
     }
 
     private fun isDark(): Boolean {
@@ -357,7 +361,18 @@ class AppsCarScreen(
         return CarPreferences.get(context).settings.value.look.isDark(carNight, phone)
     }
 
-    private fun updateLook() = _state.update { it.copy(dark = isDark()) }
+    private fun style() = CarPreferences.get(context).settings.value.style
+
+    /** Changes the windows and the corners around them together; either one alone flashes. */
+    private suspend fun updateLook() {
+        val before = _state.value
+        val next = _state.updateAndGet { it.copy(dark = isDark(), style = style()) }
+        if (next.dark == before.dark && next.style == before.style) return
+        delay(LOOK_CHANGE_MS) // until the windows are drawn
+        updateCorners()
+    }
+
+    private fun colors() = serviceColors(context, _state.value.style, _state.value.dark)
 
     /** The car switched to day or night, for instance with its headlights. */
     fun setCarNight(night: Boolean) {
@@ -370,7 +385,7 @@ class AppsCarScreen(
     private var cornerColor: Int? = null
 
     /** Our windows in the colour of the page. One UI cuts their corners off, which shows what is below. */
-    private val pageWindows = setOf(sidebar, home, handle, sideHandle) + ownApps.values
+    private val pageWindows = setOf(sidebar, home, handle, sideHandle, mapTop, mapBar) + ownApps.values
 
     /** Android leaves the corners of apps square on the car display, or see-through, so the service paints over them. */
     private suspend fun updateCorners() {
@@ -380,19 +395,22 @@ class AppsCarScreen(
         val windows = open.filter {
             // So is a handle while it shows the button to swap.
             val expanded = (it.activity == handle || it.activity == sideHandle) && minOf(it.bounds.width(), it.bounds.height()) > gap * 2
-            !expanded && !(floats && isAssistantOverlay(it.app))
+            !expanded && !(floats && isAssistantOverlay(it))
         }
-        val apps = if (embeddedMapApp == null) appWindows(windows).map { it.taskId }.toSet() else emptySet() // the map's card has its own
+        val map = embeddedMapApp
+        val apps = (if (map == null) appWindows(windows) else windows.filter { it.app == map }).map { it.taskId }.toSet()
         val radius = (CarDimens.AppRadius.value * layout.densityDpi / 160).roundToInt()
         // Corners are painted over everything, so none where the assistant's bar and answers are.
-        val bar = if (floats && open.any { isAssistantOverlay(it.app) }) listOf(layout.assistant() to false) else emptyList()
+        val bar = if (floats && open.any { isAssistantOverlay(it) }) listOf(layout.assistant() to false) else emptyList()
         val next = roundCorners(bar + windows.map { it.bounds to (it.taskId in apps || it.activity in pageWindows) }, radius)
         // A card for the assistant lies over the apps, unless the user touched one of them.
-        val card = windows.withIndex().firstOrNull { isAssistantOverlay(it.value.app) }
+        val card = windows.withIndex().firstOrNull { isAssistantOverlay(it.value) }
             ?.takeIf { (i, window) -> windows.take(i).none { Rect.intersects(it.bounds, window.bounds) } }?.value?.bounds
         val top = open.firstOrNull { it.activity !in keyless && it.activity != sidebar }
-        display.glow(top != null && isAssistantOverlay(top.app))
-        val color = carPageColor(_state.value.dark)
+        val assistant = assistant
+        val listens = assistant != null && (top != null && isAssistantOverlay(top) || assistant.light == AssistantLight.FROM_BELOW && display.isListening(assistant.listener))
+        display.glow(if (listens) assistant!!.light.id else ICarDisplayService.LIGHT_OFF)
+        val color = colors().page
         if (next.contentEquals(corners) && card == framed && color == cornerColor) return
         display.setCorners(next, radius, color, card, (CarDimens.AssistantFrame.value * layout.densityDpi / 160).roundToInt())
         corners = next
@@ -412,20 +430,16 @@ class AppsCarScreen(
         val mapActivity = context.packageManager.getLaunchIntentForPackage(mapPkg)?.component ?: return false
         if (!start(home, hs.widgets)) return false
         stayed = emptyList()
-        // First, because the edges of the card close themselves while there is no live map.
-        _state.update { it.copy(page = CarPage.HOME, split = null, homeMapEmbedded = true, homeMapFramed = true) }
-        val framed = start(mapTop, hs.top) && start(mapBar, hs.bar)
-        if (!framed) {
-            log("The live map's card did not open")
-            _state.update { it.copy(homeMapFramed = false) }
-        }
+        // First, because the margins close themselves while there is no live map.
+        _state.update { it.copy(page = CarPage.HOME, split = null, homeMapEmbedded = true) }
+        if (!start(mapTop, hs.top) || !start(mapBar, hs.bar)) log("The live map's margins did not open")
         // Last, so that the knob starts in the map.
-        if (start(mapActivity, if (framed) hs.map else hs.card)) {
+        if (start(mapActivity, hs.map)) {
             embeddedMapApp = mapPkg
             return true
         }
         embeddedMapApp = null
-        _state.update { it.copy(homeMapEmbedded = false, homeMapFramed = false) }
+        _state.update { it.copy(homeMapEmbedded = false) }
         start(home, layout.content)
         return false
     }
@@ -434,7 +448,7 @@ class AppsCarScreen(
         if (embeddedMapApp == null && !_state.value.homeMapEmbedded && stayed.isEmpty()) return
         stayed = emptyList()
         embeddedMapApp = null
-        _state.update { it.copy(homeMapEmbedded = false, homeMapFramed = false) }
+        _state.update { it.copy(homeMapEmbedded = false) }
         window(home)?.let { if (it.bounds != layout.content) display.resize(it, layout.content) }
     }
 
@@ -453,14 +467,14 @@ class AppsCarScreen(
 
     private suspend fun openFull(packageName: String) {
         clearEmbeddedHomeMap()
-        if (openAt(packageName, layout.content)) _state.update { it.copy(page = CarPage.HOME, split = null, homeMapEmbedded = false, homeMapFramed = false) }
+        if (openAt(packageName, layout.content)) _state.update { it.copy(page = CarPage.HOME, split = null, homeMapEmbedded = false) }
     }
 
     override fun openBeside(packageName: String) = act("open $packageName beside") {
         clearEmbeddedHomeMap()
         val first = _state.value.recentApps.firstOrNull()
         when {
-            first == null -> if (openAt(packageName, layout.content)) _state.update { it.copy(page = CarPage.HOME, split = null, homeMapEmbedded = false, homeMapFramed = false) }
+            first == null -> if (openAt(packageName, layout.content)) _state.update { it.copy(page = CarPage.HOME, split = null, homeMapEmbedded = false) }
             first == packageName -> return@act
             else -> openSplit(SplitApps(first, packageName), 0.5f)
         }
@@ -478,7 +492,7 @@ class AppsCarScreen(
         val parts = layout.split(split, share, gap, side)
         // The first one last, so that it has the focus.
         if (split.all.reversed().all { openAt(it, parts.of(split, it)!!) }) {
-            _state.update { it.copy(page = CarPage.HOME, split = split, splitFraction = share, sideFraction = side, homeMapEmbedded = false, homeMapFramed = false) }
+            _state.update { it.copy(page = CarPage.HOME, split = split, splitFraction = share, sideFraction = side, homeMapEmbedded = false) }
             start(handle, parts.handle)
             parts.sideHandle?.let { start(sideHandle, it) }
         }
@@ -506,7 +520,7 @@ class AppsCarScreen(
         stayed = emptyList()
         if (!embedHomeMap()) {
             embeddedMapApp = null
-            _state.update { it.copy(page = CarPage.HOME, split = null, homeMapEmbedded = false, homeMapFramed = false) }
+            _state.update { it.copy(page = CarPage.HOME, split = null, homeMapEmbedded = false) }
             start(home, layout.content)
         }
     }
@@ -617,10 +631,15 @@ class AppsCarScreen(
     }
 
     override fun talkToAssistant() = act("start the assistant") {
+        val assistant = assistant ?: return@act
         onAssistantStarted()
-        if (assistant != null) display.glow(true) // right away; the window takes a moment
+        display.glow(assistant.light.id) // right away; the window takes a moment
         val floats = CarPreferences.get(context).settings.value.assistantOverApps
-        if (assistant != null && !display.startAssistant(assistant, if (floats) layout.content else layout.assistant(), screenshot = !floats)) log("The assistant did not open")
+        val bounds = if (floats) layout.content else layout.assistant()
+        if (!display.startAssistant(assistant.packageName, assistant.className, assistant.action, assistant.listener, bounds, screenshot = !floats)) {
+            display.glow(ICarDisplayService.LIGHT_OFF)
+            log("${assistant.label} did not open")
+        }
     }
 
     override fun back() = act("go back") {
@@ -708,25 +727,13 @@ class AppsCarScreen(
         if (app != null) open(app) else log("No app for the car's request '${url.substringBefore(':')}'")
     }
 
-    /**
-     * The phone's digital assistant, such as Gemini or Bixby, and its part that listens right away, as
-     * a headset button would start it. Without such a part only the system can start it.
-     */
-    private fun findAssistant(): ComponentName? {
-        val chosen = try {
-            Settings.Secure.getString(context.contentResolver, "assistant")?.let(ComponentName::unflattenFromString)?.packageName
-        } catch (e: SecurityException) {
-            null
-        }
-        val able = context.packageManager.queryIntentActivities(Intent(Intent.ACTION_VOICE_COMMAND), 0).map { it.activityInfo }.filter { it.exported }
-        // Never another app than the chosen one: the system starts that one, and its icon and microphone have to match.
-        val app = chosen ?: GOOGLE
-        return able.firstOrNull { it.packageName == app }?.let { ComponentName(it.packageName, it.name) }
-            ?: chosen?.let { ComponentName(it, "") }
+    private val AssistantLight.id get() = when (this) {
+        AssistantLight.AROUND -> ICarDisplayService.LIGHT_AROUND
+        AssistantLight.FROM_BELOW -> ICarDisplayService.LIGHT_FROM_BELOW
     }
 
     /** The assistant's window lies over the app in use; it is not that app. */
-    private fun isAssistantOverlay(packageName: String) = packageName == assistant?.packageName && packageName !in _state.value.recentApps
+    private fun isAssistantOverlay(window: CarWindow) = window.app == assistant?.packageName && window.app !in _state.value.recentApps
 
     override fun show(page: CarPage) = act("show $page") {
         // The picker is for whatever is on screen, also if the user did not open it from here.
@@ -736,17 +743,9 @@ class AppsCarScreen(
         } else {
             stayed = emptyList()
             embeddedMapApp = null
-            _state.update { it.copy(page = page, split = null, homeMapEmbedded = false, homeMapFramed = false) }
+            _state.update { it.copy(page = page, split = null, homeMapEmbedded = false) }
             start(home, layout.content)
         }
-    }
-
-    override fun navigateTo(place: Place) = act("navigate") {
-        val settings = CarPreferences.get(context).settings.value
-        val app = AppCatalog.current.value?.mapApp(settings)?.packageName ?: return@act
-        clearEmbeddedHomeMap()
-        val uri = if (app == WAZE) "waze://?favorite=${place.query}&navigate=yes" else "geo:0,0?q=${place.query}"
-        if (display.view(app, uri, layout.content)) remember(app)
     }
 
     private suspend fun openAt(packageName: String, bounds: Rect): Boolean {
@@ -845,7 +844,6 @@ class AppsCarScreen(
             embedded != null -> listOfNotNull(
                 windows.firstOrNull { it.activity == sidebar },
                 windows.firstOrNull { it.app == embedded },
-                windows.firstOrNull { it.activity == mapBar },
                 windows.firstOrNull { it.activity == home }
             )
             else -> listOfNotNull(
@@ -874,12 +872,11 @@ class AppsCarScreen(
     }
 
     private companion object {
+        const val LOOK_CHANGE_MS = 45L
         const val REFRESH_MS = 1_000L
         /** How long a new message stays, how long there is to reply, and how long the result shows. */
         const val ALERT_MS = 10_000L
         const val REPLY_MS = 15_000L
         const val RESULT_MS = 2_500L
-        const val WAZE = "com.waze"
-        const val GOOGLE = "com.google.android.googlequicksearchbox"
     }
 }

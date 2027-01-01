@@ -11,18 +11,22 @@ import android.graphics.SweepGradient
 import kotlin.math.exp
 import kotlin.math.sin
 
+internal interface LightPainter {
+    fun paint(canvas: Canvas, seconds: Float)
+}
+
 /**
  * The light that runs around the edge of the screen while the assistant listens. Painted small and
  * enlarged by the display, which is cheap and makes it soft.
  */
-internal class GlowPainter(private val width: Int, private val height: Int) {
+internal class GlowPainter(private val width: Int, private val height: Int) : LightPainter {
     private val colors = SweepGradient(width / 2f, height / 2f, COLORS, null)
     private val turn = Matrix()
     private val light = Paint().apply { shader = colors }
     private val keepEdge = Paint().apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN) }
     private val edge = edgeMask(width, height)
 
-    fun paint(canvas: Canvas, seconds: Float) {
+    override fun paint(canvas: Canvas, seconds: Float) {
         turn.setRotate(seconds * 110f, width / 2f, height / 2f)
         colors.setLocalMatrix(turn)
         canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), light)

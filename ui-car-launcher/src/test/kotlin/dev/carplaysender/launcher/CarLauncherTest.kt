@@ -58,10 +58,10 @@ class CarLauncherTest {
             val home = layout.homeMapSplit()!!
             val windows = listOf(layout.sidebar, layout.taskbar!!, home.top, home.map, home.bar, home.widgets)
             for (a in windows) for (b in windows) if (a !== b) assertTrue("$a and $b overlap", !Rect.intersects(a, b))
-            assertEquals(Rect(home.card.left, layout.content.top, home.card.right, layout.content.bottom), Rect(home.top).apply { union(home.map); union(home.bar) })
-            assertEquals("no gap next to the card", layout.content.right, home.widgets.right)
-            assertEquals(home.card.right, home.widgets.left)
-            assertTrue("the map keeps most of its card", home.map.height() > home.card.height() * 3 / 5)
+            val left = Rect(home.top).apply { union(home.map); union(home.bar) }
+            assertEquals(Rect(layout.content.left, layout.content.top, home.widgets.left, layout.content.bottom), left)
+            assertEquals("no gap at the edge", layout.content.right, home.widgets.right)
+            assertTrue("the map fills its card", home.map.height() > layout.content.height() * 9 / 10)
         }
         assertEquals(null, CarLauncher.layout(720, 1280, 355).homeMapSplit())
     }
@@ -93,6 +93,16 @@ class CarLauncherTest {
         assertEquals("music", opened("nowplaying:"))
         assertEquals(null, opened("unknown:"))
         assertEquals(null, opened(""))
+    }
+
+    @Test
+    fun `the phone's own assistant answers until another is picked, and again once that is gone`() {
+        fun assistant(name: String) = Assistant(name, name)
+        val installed = listOf("gemini", "bixby").map(::assistant)
+        assertEquals("gemini", Assistants.choose(installed, null)?.packageName)
+        assertEquals("bixby", Assistants.choose(installed, "bixby")?.packageName)
+        assertEquals("gemini", Assistants.choose(installed, "uninstalled")?.packageName)
+        assertEquals(null, Assistants.choose(emptyList(), "bixby"))
     }
 
     @Test

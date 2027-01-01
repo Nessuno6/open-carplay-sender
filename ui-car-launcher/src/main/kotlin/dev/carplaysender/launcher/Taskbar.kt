@@ -1,5 +1,9 @@
 package dev.carplaysender.launcher
 
+import dev.carplaysender.dashboard.style.AppIcon
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.graphics.painter.Painter
+import dev.carplaysender.dashboard.style.MaterialGlyphs
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.compose.foundation.Canvas
@@ -29,15 +33,14 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import dev.carplaysender.dashboard.oneui.OneUi
 import dev.carplaysender.dashboard.oneui.OneUiGray
 import dev.carplaysender.dashboard.oneui.RecoilKind
-import dev.carplaysender.dashboard.oneui.recoilClickable
+import dev.carplaysender.dashboard.style.Style
+import dev.carplaysender.dashboard.style.pressable
 
 /** The bar DeX keeps below everything: all apps, a few pinned ones, and the navigation keys. */
 class TaskbarActivity : CarActivity() {
@@ -66,7 +69,7 @@ internal fun Taskbar(host: CarLauncherHost, catalog: AppCatalog?) {
         val centred = maxWidth / 2 >= KeyWidth * (pinned.size + combos.size + 1) / 2 + KeyWidth * 3
         Row(Modifier.align(if (centred) Alignment.Center else Alignment.CenterStart), verticalAlignment = Alignment.CenterVertically) {
             Key("All apps", { host.show(CarPage.APPS) }) {
-                Icon(painterResource(R.drawable.oui_fallback_apps), null, tint = OneUi.colors.onSurface, modifier = Modifier.size(26.dp))
+                Icon(AppIcon.APPS.painter(), null, tint = Style.colors.onSurface, modifier = Modifier.size(26.dp))
             }
             for (app in pinned) {
                 Key(app.label, { host.open(app.packageName) }) { Image(app.icon, null, Modifier.size(32.dp)) }
@@ -77,9 +80,9 @@ internal fun Taskbar(host: CarLauncherHost, catalog: AppCatalog?) {
             }
         }
         Row(Modifier.align(Alignment.CenterEnd), verticalAlignment = Alignment.CenterVertically) {
-            Key("Last app", host::openLast) { Glyph { lines(it) } }
-            Key("Home", host::home) { Glyph { roundedSquare(it) } }
-            Key("Back", host::back) { Glyph { chevron(it) } }
+            Key("Last app", host::openLast) { Glyph(MaterialGlyphs.recents) { lines(it) } }
+            Key("Home", host::home) { Glyph(MaterialGlyphs.home) { roundedSquare(it) } }
+            Key("Back", host::back) { Glyph(MaterialGlyphs.back, 40.dp) { chevron(it) } }
         }
     }
 }
@@ -88,15 +91,16 @@ internal fun Taskbar(host: CarLauncherHost, catalog: AppCatalog?) {
 private fun Key(label: String, onClick: () -> Unit, selected: Boolean = false, content: @Composable BoxScope.() -> Unit) {
     Box(
         Modifier.size(width = KeyWidth, height = KeyHeight).semantics { contentDescription = label }
-            .recoilClickable(RecoilKind.Button, CircleShape, onClick = onClick)
-            .padding(vertical = 4.dp).background(if (selected) OneUi.colors.selectedCapsule else Color.Transparent, CircleShape),
+            .pressable(RecoilKind.Button, CircleShape, onClick = onClick)
+            .padding(vertical = 4.dp).background(if (selected) Style.colors.selectedCapsule else Color.Transparent, CircleShape),
         contentAlignment = Alignment.Center, content = content
     )
 }
 
 @Composable
-private fun Glyph(draw: DrawScope.(Color) -> Unit) {
-    val color = if (OneUi.colors.isDark) OneUiGray.G15 else OneUiGray.G80
+private fun Glyph(material: Painter, materialSize: Dp = 20.dp, draw: DrawScope.(Color) -> Unit) {
+    if (Style.expressive) return Icon(material, null, Modifier.size(materialSize), tint = Style.colors.onSurface)
+    val color = if (Style.colors.isDark) OneUiGray.G15 else OneUiGray.G80
     Canvas(Modifier.size(18.dp)) { draw(color) }
 }
 

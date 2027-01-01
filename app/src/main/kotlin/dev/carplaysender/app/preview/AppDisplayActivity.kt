@@ -1,5 +1,7 @@
 package dev.carplaysender.app.preview
 
+import dev.carplaysender.dashboard.style.AppIcon
+import dev.carplaysender.dashboard.style.Waiting
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.pm.PackageManager
@@ -13,6 +15,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -44,24 +47,22 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.carplaysender.app.R
-import dev.carplaysender.dashboard.oneui.OneUi
-import dev.carplaysender.dashboard.oneui.OneUiCapsuleButton
-import dev.carplaysender.dashboard.oneui.OneUiCardGroup
-import dev.carplaysender.dashboard.oneui.OneUiChip
-import dev.carplaysender.dashboard.oneui.OneUiDimens
-import dev.carplaysender.dashboard.oneui.OneUiListRow
-import dev.carplaysender.dashboard.oneui.OneUiSectionLabel
-import dev.carplaysender.dashboard.oneui.OneUiShapes
-import dev.carplaysender.dashboard.oneui.OneUiTheme
-import dev.carplaysender.dashboard.oneui.RecoilKind
-import dev.carplaysender.dashboard.oneui.recoilClickable
 import dev.carplaysender.protocol.hid.CarButton
 import dev.carplaysender.shizuku.ShizukuState
+import dev.carplaysender.dashboard.oneui.OneUiDimens
+import dev.carplaysender.dashboard.oneui.RecoilKind
+import dev.carplaysender.dashboard.style.ActionButton
+import dev.carplaysender.dashboard.style.AppTheme
+import dev.carplaysender.dashboard.style.CardGroup
+import dev.carplaysender.dashboard.style.Choices
+import dev.carplaysender.dashboard.style.ListRow
+import dev.carplaysender.dashboard.style.SectionLabel
+import dev.carplaysender.dashboard.style.Style
+import dev.carplaysender.dashboard.style.pressable
 
 /** The car screen, shown and touched on the phone: for trying the launcher without a car. */
 class AppDisplayActivity : ComponentActivity() {
@@ -70,7 +71,10 @@ class AppDisplayActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
-        setContent { OneUiTheme { AppDisplayScreen(model, onBack = ::finish) } }
+        setContent {
+            val settings by model.settings.collectAsStateWithLifecycle()
+            AppTheme(settings.style, dark = isSystemInDarkTheme()) { AppDisplayScreen(model, onBack = ::finish) }
+        }
     }
 
     override fun onResume() {
@@ -84,16 +88,16 @@ private fun AppDisplayScreen(model: AppDisplayViewModel, onBack: () -> Unit) {
     val ui by model.ui.collectAsStateWithLifecycle()
     val shizuku by model.shizuku.collectAsStateWithLifecycle()
 
-    Column(Modifier.fillMaxSize().background(OneUi.colors.background).windowInsetsPadding(WindowInsets.safeDrawing)) {
+    Column(Modifier.fillMaxSize().background(Style.colors.background).windowInsetsPadding(WindowInsets.safeDrawing)) {
         Row(Modifier.fillMaxWidth().height(OneUiDimens.ToolbarHeight).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(48.dp).recoilClickable(RecoilKind.Button, CircleShape, onClick = onBack), contentAlignment = Alignment.Center) {
-                Icon(painterResource(R.drawable.oui_fallback_chevron_left), "Back", tint = OneUi.colors.onSurface, modifier = Modifier.size(24.dp))
+            Box(Modifier.size(48.dp).pressable(RecoilKind.Button, CircleShape, onClick = onBack), contentAlignment = Alignment.Center) {
+                Icon(AppIcon.BACK.painter(), "Back", tint = Style.colors.onSurface, modifier = Modifier.size(24.dp))
             }
-            Text("Car screen preview", style = OneUi.type.subpageTitle, color = OneUi.colors.onSurface)
+            Text("Car screen preview", style = Style.type.subpageTitle, color = Style.colors.onSurface)
         }
         if (ui.carConnected) {
             Box(Modifier.padding(horizontal = 10.dp)) {
-                OneUiCardGroup { OneUiListRow("The car screen is in use", summary = "Disconnect from the car to use the preview.", showDivider = false) }
+                CardGroup { ListRow("The car screen is in use", summary = "Disconnect from the car to use the preview.", showDivider = false) }
             }
             return@Column
         }
@@ -150,11 +154,12 @@ private fun ShizukuSetup(state: ShizukuState, onAllow: () -> Unit, onOpenShizuku
         else -> null
     }
     Column(Modifier.padding(horizontal = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        OneUiCardGroup {
-            OneUiListRow(title, summary = summary, showDivider = false)
+        CardGroup {
+            ListRow(title, summary = summary, showDivider = false)
+            if (state == ShizukuState.Connecting) Waiting()
             if (actionLabel != null) {
                 Box(Modifier.fillMaxWidth().padding(16.dp)) {
-                    OneUiCapsuleButton(
+                    ActionButton(
                         actionLabel,
                         Modifier.fillMaxWidth(),
                         onClick = if (state == ShizukuState.NeedsPermission) onAllow else onOpenShizuku
@@ -184,7 +189,7 @@ private fun CarScreen(model: AppDisplayViewModel) {
                 }
             }
         },
-        modifier = Modifier.fillMaxWidth().aspectRatio(AppDisplayViewModel.WIDTH / AppDisplayViewModel.HEIGHT.toFloat()).clip(OneUiShapes.TileSmall)
+        modifier = Modifier.fillMaxWidth().aspectRatio(AppDisplayViewModel.WIDTH / AppDisplayViewModel.HEIGHT.toFloat()).clip(Style.shapes.tile)
     )
 }
 
@@ -196,27 +201,23 @@ private fun Controls(ui: PreviewUi, model: AppDisplayViewModel, modifier: Modifi
     var calendar by remember { mutableStateOf(context.checkSelfPermission(Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED) }
     val askCalendar = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { calendar = it }
     Column(modifier.verticalScroll(rememberScrollState()).padding(top = 10.dp, bottom = 24.dp)) {
-        OneUiCardGroup {
-            OneUiListRow("Car controls", value = "${ui.stats.accepted} inputs accepted, ${ui.stats.refused} refused", summary = ui.problem)
+        CardGroup {
+            ListRow("Car controls", value = "${ui.stats.accepted} inputs accepted, ${ui.stats.refused} refused", summary = ui.problem)
             FlowRow(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OneUiCapsuleButton("Home") { model.press(CarButton.HOME) }
-                OneUiCapsuleButton("Back") { model.press(CarButton.BACK) }
-                OneUiCapsuleButton("Knob left") { model.turnKnob(-1) }
-                OneUiCapsuleButton("Knob right") { model.turnKnob(1) }
-                OneUiCapsuleButton("Select") { model.press(CarButton.SELECT) }
-                OneUiCapsuleButton("To sidebar") { model.nudge(left = true) }
-                OneUiCapsuleButton("To app") { model.nudge(left = false) }
+                ActionButton("Home", main = false) { model.press(CarButton.HOME) }
+                ActionButton("Back", main = false) { model.press(CarButton.BACK) }
+                ActionButton("Knob left", main = false) { model.turnKnob(-1) }
+                ActionButton("Knob right", main = false) { model.turnKnob(1) }
+                ActionButton("Select", main = false) { model.press(CarButton.SELECT) }
+                ActionButton("To sidebar", main = false) { model.nudge(left = true) }
+                ActionButton("To app", main = false) { model.nudge(left = false) }
             }
         }
-        OneUiSectionLabel("Size of content (restarts the display)")
-        Row {
-            listOf(160 to "Small", 200 to "Medium", 240 to "Large").forEach { (dpi, label) ->
-                OneUiChip(label, selected = settings.baseDpi == dpi) { model.setBaseDpi(dpi) }
-            }
-        }
-        OneUiSectionLabel("Home page")
-        OneUiCardGroup {
-            OneUiListRow(
+        SectionLabel("Size of content (restarts the display)")
+        Choices(listOf(160 to "Small", 200 to "Medium", 240 to "Large"), settings.baseDpi) { model.setBaseDpi(it) }
+        SectionLabel("Home page")
+        CardGroup {
+            ListRow(
                 "Next calendar event", summary = if (calendar) "Shown on the car's home page" else "Tap to allow reading your calendar",
                 showDivider = false, onClick = if (calendar) null else ({ askCalendar.launch(Manifest.permission.READ_CALENDAR) })
             )

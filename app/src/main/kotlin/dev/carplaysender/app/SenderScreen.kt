@@ -1,5 +1,10 @@
 package dev.carplaysender.app
 
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import dev.carplaysender.launcher.Assistants
+import dev.carplaysender.dashboard.style.AppIcon
+import dev.carplaysender.dashboard.style.Waiting
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -30,9 +35,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -47,7 +50,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -57,20 +59,6 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.carplaysender.app.update.UpdateUiState
-import dev.carplaysender.dashboard.oneui.OneUi
-import dev.carplaysender.dashboard.oneui.OneUiAction
-import dev.carplaysender.dashboard.oneui.OneUiCapsuleButton
-import dev.carplaysender.dashboard.oneui.OneUiCardGroup
-import dev.carplaysender.dashboard.oneui.OneUiDimens
-import dev.carplaysender.dashboard.oneui.OneUiFloatingBottomBar
-import dev.carplaysender.dashboard.oneui.OneUiHeroScaffold
-import dev.carplaysender.dashboard.oneui.OneUiListRow
-import dev.carplaysender.dashboard.oneui.OneUiNavIconMotion
-import dev.carplaysender.dashboard.oneui.OneUiNavItem
-import dev.carplaysender.dashboard.oneui.OneUiSectionLabel
-import dev.carplaysender.dashboard.oneui.OneUiTextButton
-import dev.carplaysender.dashboard.oneui.RecoilKind
-import dev.carplaysender.dashboard.oneui.recoilClickable
 import dev.carplaysender.protocol.api.DiscoveredReceiver
 import dev.carplaysender.protocol.api.ProtocolLogEntry
 import dev.carplaysender.protocol.api.SessionStage
@@ -82,6 +70,24 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import dev.carplaysender.dashboard.oneui.OneUiAction
+import dev.carplaysender.dashboard.oneui.OneUiDimens
+import dev.carplaysender.dashboard.oneui.OneUiFloatingBottomBar
+import dev.carplaysender.dashboard.oneui.OneUiHeroScaffold
+import dev.carplaysender.dashboard.oneui.OneUiNavIconMotion
+import dev.carplaysender.dashboard.oneui.OneUiNavItem
+import dev.carplaysender.dashboard.oneui.RecoilKind
+import dev.carplaysender.dashboard.style.ActionButton
+import dev.carplaysender.dashboard.style.CardGroup
+import dev.carplaysender.dashboard.style.Destination
+import dev.carplaysender.dashboard.style.ExpressiveShell
+import dev.carplaysender.dashboard.style.ListRow
+import dev.carplaysender.dashboard.style.OnOff
+import dev.carplaysender.dashboard.style.ProgressLine
+import dev.carplaysender.dashboard.style.QuietButton
+import dev.carplaysender.dashboard.style.SectionLabel
+import dev.carplaysender.dashboard.style.Style
+import dev.carplaysender.dashboard.style.pressable
 
 /** Top-level destinations in Left -> Centre -> Right order. */
 internal enum class SenderTab { Last, Cars, Settings }
@@ -140,26 +146,16 @@ fun SenderScreen(
         SenderTab.Settings -> settingsListState
     }
 
-    val copy = OneUiAction(painterResource(R.drawable.oui_fallback_content_copy), "Copy log", onCopyLog)
+    val copy = OneUiAction(AppIcon.COPY.painter(), "Copy log", onCopyLog)
     val navItems = listOf(
-        OneUiNavItem(
-            label = "Last car",
-            // ONEUI-FALLBACK: history
-            icon = painterResource(R.drawable.oui_fallback_history),
-            iconMotion = OneUiNavIconMotion.Pop,
-        ),
-        OneUiNavItem(
-            label = "Cars",
-            icon = painterResource(R.drawable.oui_list_ic_car),
-            iconMotion = OneUiNavIconMotion.DirectionalNudge,
-        ),
-        OneUiNavItem(
-            label = "Settings",
-            icon = painterResource(R.drawable.oui_tw_ic_ab_setting_mtrl),
-            iconMotion = OneUiNavIconMotion.Rotate,
-            badgeDot = updateState.available != null || shizukuState !is ShizukuState.Ready,
-        ),
+        Destination("Last car", AppIcon.HISTORY, badge = false) to OneUiNavIconMotion.Pop,
+        Destination("Cars", AppIcon.CAR, badge = false) to OneUiNavIconMotion.DirectionalNudge,
+        Destination("Settings", AppIcon.SETTINGS, badge = updateState.available != null || shizukuState !is ShizukuState.Ready) to OneUiNavIconMotion.Rotate
     )
+    val destinations = navItems.map { it.first }
+    val context = LocalContext.current
+    val assistants = remember { Assistants.installed(context) }
+    val oneUiItems = navItems.map { (it, motion) -> OneUiNavItem(label = it.label, icon = it.icon.painter(), iconMotion = motion, badgeDot = it.badge) }
 
     fun selectTab(index: Int) {
         if (index == selectedTabIndex) {
@@ -170,7 +166,8 @@ fun SenderScreen(
     }
 
     val heroTitle = when (selectedTab) {
-        SenderTab.Last -> target?.name ?: lastVehicle?.name ?: "Last vehicle"
+        // In Material the card below shows the name large enough.
+        SenderTab.Last -> if (Style.expressive) "Last car" else target?.name ?: lastVehicle?.name ?: "Last vehicle"
         SenderTab.Cars -> "Cars"
         SenderTab.Settings -> "Settings"
     }
@@ -195,12 +192,12 @@ fun SenderScreen(
 
     fun LazyListScope.logLines() {
         if (log.isEmpty()) item(key = "log-empty") {
-            OneUiCardGroup { OneUiListRow("No activity yet", summary = "Protocol messages appear here once you connect.", showDivider = false) }
+            CardGroup { ListRow("No activity yet", summary = "Protocol messages appear here once you connect.", showDivider = false) }
         }
         items(log.asReversed()) { entry ->
             Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 5.dp)) {
-                Text(formatHeading(entry), style = OneUi.type.caption, color = OneUi.colors.onSurfaceVariant)
-                Text(entry.summary, style = OneUi.type.listSecondary, color = OneUi.colors.onSurface)
+                Text(formatHeading(entry), style = Style.type.caption, color = Style.colors.onSurfaceVariant)
+                Text(entry.summary, style = Style.type.listSecondary, color = Style.colors.onSurface)
             }
         }
     }
@@ -222,7 +219,7 @@ fun SenderScreen(
             }
             item(key = "last-quick") {
                 Box(Modifier.padding(top = 10.dp)) {
-                    OneUiCardGroup { AppDisplayRow(onAppDisplay, showDivider = false) }
+                    CardGroup { AppDisplayRow(onAppDisplay, showDivider = false) }
                 }
             }
             return
@@ -230,7 +227,7 @@ fun SenderScreen(
         if (stage is SessionStage.Error) {
             item(key = "last-error") {
                 Box(Modifier.padding(bottom = 10.dp)) {
-                    OneUiCardGroup { OneUiListRow("Last connection failed", summary = stage.reason, showDivider = false) }
+                    CardGroup { ListRow("Last connection failed", summary = stage.reason, showDivider = false) }
                 }
             }
         }
@@ -240,8 +237,8 @@ fun SenderScreen(
             }
             item(key = "last-shortcuts") {
                 Box(Modifier.padding(top = 10.dp)) {
-                    OneUiCardGroup {
-                        OneUiListRow(
+                    CardGroup {
+                        ListRow(
                             "Browse all cars",
                             summary = "Pick another paired car, pair a new one, or enter an address",
                             showDivider = true,
@@ -253,23 +250,23 @@ fun SenderScreen(
             }
         } else {
             item(key = "last-empty") {
-                OneUiCardGroup {
-                    OneUiListRow(
+                CardGroup {
+                    ListRow(
                         "No vehicle connected yet",
                         summary = "Once you connect to a car or receiver, it will stay here for one-tap reconnect.",
                         // ONEUI-FALLBACK: history
-                        leadingIcon = painterResource(R.drawable.oui_fallback_history),
-                        leadingCircleColor = OneUi.colors.accent,
+                        leadingIcon = AppIcon.HISTORY.painter(),
+                        leadingCircleColor = Style.colors.accent,
                         showDivider = false
                     )
                     Box(Modifier.fillMaxWidth().padding(16.dp)) {
-                        OneUiCapsuleButton("Find a car", Modifier.fillMaxWidth()) { selectTab(SenderTab.Cars.ordinal) }
+                        ActionButton("Find a car", Modifier.fillMaxWidth()) { selectTab(SenderTab.Cars.ordinal) }
                     }
                 }
             }
             item(key = "last-empty-preview") {
                 Box(Modifier.padding(top = 10.dp)) {
-                    OneUiCardGroup { AppDisplayRow(onAppDisplay, showDivider = false) }
+                    CardGroup { AppDisplayRow(onAppDisplay, showDivider = false) }
                 }
             }
         }
@@ -287,69 +284,55 @@ fun SenderScreen(
             item(key = "cars-session") { SessionCard(stage, target, showing, onStop) }
         } else if (stage is SessionStage.Error) {
             item(key = "cars-error") {
-                OneUiCardGroup { OneUiListRow("Last connection failed", summary = stage.reason, showDivider = false) }
+                CardGroup { ListRow("Last connection failed", summary = stage.reason, showDivider = false) }
             }
         }
         item(key = "bluetooth") {
-            OneUiSectionLabel("Paired over Bluetooth")
+            SectionLabel("Paired over Bluetooth")
             BluetoothCard(paired, onGrant, onConnect, onPairNewCar)
         }
         item(key = "lan") {
-            OneUiSectionLabel("On this Wi-Fi network")
+            SectionLabel("On this Wi-Fi network")
             LanCard(receivers, address, { address = it }, onConnect)
         }
     }
 
     fun LazyListScope.settingsTabContent(includeLog: Boolean) {
         item(key = "settings-shizuku") {
-            OneUiSectionLabel("Shizuku")
+            SectionLabel("Shizuku")
             ShizukuSettingsCard(shizukuState, onRequestShizuku, onOpenShizukuApp, onRecheckShizuku)
         }
         item(key = "settings-connection") {
-            OneUiSectionLabel("Connection")
-            OneUiCardGroup {
-                OneUiListRow(
+            SectionLabel("Connection")
+            CardGroup {
+                ListRow(
                     "Connect automatically",
                     summary = "Start CarPlay when a car you have used before connects over Bluetooth",
                     showDivider = true,
                     trailing = {
-                        Switch(
-                            checked = autoConnect,
-                            onCheckedChange = onAutoConnect,
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = Color.White,
-                                checkedTrackColor = OneUi.colors.accent
-                            )
-                        )
+                        OnOff(autoConnect, onAutoConnect)
                     },
                     onClick = { onAutoConnect(!autoConnect) }
                 )
-                OneUiListRow(
+                ListRow(
                     "Wait for car to connect",
                     summary = "Listen only over Bluetooth; recommended for BMW and Mini",
                     showDivider = true,
                     trailing = {
-                        Switch(
-                            checked = listenOnlyBluetooth,
-                            onCheckedChange = onListenOnlyBluetooth,
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = Color.White,
-                                checkedTrackColor = OneUi.colors.accent
-                            )
-                        )
+                        OnOff(listenOnlyBluetooth, onListenOnlyBluetooth)
                     },
                     onClick = { onListenOnlyBluetooth(!listenOnlyBluetooth) }
                 )
                 Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp)) {
-                    Text("Phone Bluetooth address", style = OneUi.type.listPrimary, color = OneUi.colors.onSurface)
+                    Text("Phone Bluetooth address", style = Style.type.listPrimary, color = Style.colors.onSurface)
                     Text(
                         if (phoneBluetoothAddress != null) {
                             "Saved: $phoneBluetoothAddress · Used for BMW/Mini wireless handoff"
                         } else {
                             "Auto-detected via Shizuku, or copy from Phone Settings -> About phone -> Status information"
                         },
-                        style = OneUi.type.listSecondary,
-                        color = OneUi.colors.onSurfaceVariant,
+                        style = Style.type.listSecondary,
+                        color = Style.colors.onSurfaceVariant,
                         modifier = Modifier.padding(top = 2.dp, bottom = 10.dp)
                     )
                     Row(
@@ -361,50 +344,58 @@ fun SenderScreen(
                             value = btMacDraft,
                             onValueChange = { btMacDraft = it },
                             singleLine = true,
-                            textStyle = OneUi.type.listPrimary.copy(color = OneUi.colors.onSurface),
-                            cursorBrush = SolidColor(OneUi.colors.accent),
+                            textStyle = Style.type.listPrimary.copy(color = Style.colors.onSurface),
+                            cursorBrush = SolidColor(Style.colors.accent),
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, imeAction = ImeAction.Done),
                             keyboardActions = KeyboardActions(onDone = { onPhoneBluetoothAddress(btMacDraft) }),
                             modifier = Modifier.weight(1f).semantics { contentDescription = "Phone Bluetooth MAC address" },
                             decorationBox = { field ->
                                 Box(
-                                    Modifier.height(44.dp).clip(CircleShape).background(OneUi.colors.surfaceContainer).padding(horizontal = 16.dp),
+                                    Modifier.height(44.dp).clip(CircleShape).background(Style.colors.surfaceContainer).padding(horizontal = 16.dp),
                                     contentAlignment = Alignment.CenterStart
                                 ) {
                                     if (btMacDraft.isEmpty()) {
-                                        Text("AA:BB:CC:DD:EE:FF", style = OneUi.type.body, color = OneUi.colors.onSurfaceVariant, maxLines = 1)
+                                        Text("AA:BB:CC:DD:EE:FF", style = Style.type.body, color = Style.colors.onSurfaceVariant, maxLines = 1)
                                     }
                                     field()
                                 }
                             }
                         )
-                        OneUiCapsuleButton("Save") { onPhoneBluetoothAddress(btMacDraft) }
+                        ActionButton("Save", main = false) { onPhoneBluetoothAddress(btMacDraft) }
                     }
                 }
-                Box(Modifier.fillMaxWidth().padding(horizontal = 20.dp).height(1.dp).background(OneUi.colors.divider))
-                OneUiListRow("Forget head units", summary = "Pair again the next time you connect", showDivider = false, onClick = onForget)
+                if (!Style.expressive) Box(Modifier.fillMaxWidth().padding(horizontal = 20.dp).height(1.dp).background(Style.colors.divider))
+                ListRow("Forget head units", summary = "Pair again the next time you connect", showDivider = false, onClick = onForget)
             }
         }
+        item(key = "settings-appearance") {
+            SectionLabel("Appearance")
+            AppearanceCard()
+        }
+        if (assistants.size > 1) item(key = "settings-assistant") {
+            SectionLabel("Assistant")
+            AssistantCard(assistants)
+        }
         item(key = "settings-messages") {
-            OneUiSectionLabel("Messages")
+            SectionLabel("Messages")
             MessagesCard()
         }
         item(key = "settings-combos") {
-            OneUiSectionLabel("App combinations")
+            SectionLabel("App combinations")
             CombosCard()
         }
         item(key = "settings-preview") {
-            OneUiSectionLabel("Preview")
-            OneUiCardGroup { AppDisplayRow(onAppDisplay, showDivider = false) }
+            SectionLabel("Preview")
+            CardGroup { AppDisplayRow(onAppDisplay, showDivider = false) }
         }
         item(key = "settings-updates") {
-            OneUiSectionLabel("App updates")
+            SectionLabel("App updates")
             UpdateCard(updateState, onCheckUpdates, onDownloadUpdate)
         }
         item(key = "settings-diagnostics") {
-            OneUiSectionLabel("Diagnostics")
-            OneUiCardGroup {
-                OneUiListRow(
+            SectionLabel("Diagnostics")
+            CardGroup {
+                ListRow(
                     title = "Save logs",
                     summary = if (saveLogs) {
                         "Session and crash logs are kept on this phone"
@@ -413,44 +404,37 @@ fun SenderScreen(
                     },
                     showDivider = true,
                     trailing = {
-                        Switch(
-                            checked = saveLogs,
-                            onCheckedChange = onSaveLogs,
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = Color.White,
-                                checkedTrackColor = OneUi.colors.accent
-                            )
-                        )
+                        OnOff(saveLogs, onSaveLogs)
                     },
                     onClick = { onSaveLogs(!saveLogs) }
                 )
-                OneUiListRow(
+                ListRow(
                     title = "Report a problem",
                     summary = "Open a GitHub issue and attach a cleaned log",
                     showDivider = true,
                     onClick = { confirmReport = true }
                 )
                 if (lastCrashSummary != null) {
-                    OneUiListRow(
+                    ListRow(
                         title = "Crash log saved",
                         summary = lastCrashSummary,
                         showDivider = true,
                         onClick = onShareLogs
                     )
                 }
-                OneUiListRow(
+                ListRow(
                     title = "Share logs",
                     summary = "Send a cleaned text file with another app",
                     showDivider = true,
                     onClick = onShareLogs
                 )
-                OneUiListRow(
+                ListRow(
                     title = "Copy logs",
                     summary = "Copy the cleaned session and crash log to the clipboard",
                     showDivider = true,
                     onClick = onCopyLog
                 )
-                OneUiListRow(
+                ListRow(
                     title = "Clear saved logs",
                     summary = "Delete persisted session and crash logs",
                     showDivider = false,
@@ -459,7 +443,7 @@ fun SenderScreen(
             }
         }
         if (includeLog) {
-            item(key = "settings-log-label") { OneUiSectionLabel("Protocol log") }
+            item(key = "settings-log-label") { SectionLabel("Protocol log") }
             logLines()
         }
     }
@@ -487,12 +471,25 @@ fun SenderScreen(
         )
     }
 
-    BoxWithConstraints(Modifier.fillMaxSize().background(OneUi.colors.background)) {
+    if (Style.expressive) {
+        return ExpressiveShell(
+            heroTitle, heroSubtitle, destinations, selectedTab.ordinal, ::selectTab, activeListState,
+            actions = {
+                if (selectedTab == SenderTab.Settings) IconButton(onCopyLog) { Icon(copy.icon, copy.label, Modifier.size(24.dp)) }
+            },
+            side = {
+                item(key = "wide-log-label") { SectionLabel("Protocol log") }
+                logLines()
+            },
+            content = { sideShown -> currentTabContent(includeLogInSettings = !sideShown) }
+        )
+    }
+    BoxWithConstraints(Modifier.fillMaxSize().background(Style.colors.background)) {
         if (maxWidth >= 600.dp) {
             val expanded = maxWidth >= 840.dp
             Row(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
                 OneUiNavigationSideRail(
-                    items = navItems,
+                    items = oneUiItems,
                     selectedIndex = selectedTab.ordinal,
                     expanded = expanded,
                     onSelect = ::selectTab,
@@ -502,20 +499,20 @@ fun SenderScreen(
                         Modifier.fillMaxWidth().height(OneUiDimens.ToolbarHeight).padding(start = 16.dp, end = 12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(heroTitle, style = OneUi.type.toolbarTitle, color = OneUi.colors.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(heroTitle, style = Style.type.toolbarTitle, color = Style.colors.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(
                             heroSubtitle,
-                            style = OneUi.type.heroSubtitle,
-                            color = OneUi.colors.onSurfaceVariant,
+                            style = Style.type.heroSubtitle,
+                            color = Style.colors.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f).padding(start = 12.dp)
                         )
                         if (expanded || selectedTab == SenderTab.Settings) {
                             Box(
-                                Modifier.size(48.dp).recoilClickable(RecoilKind.Button, CircleShape, onClick = onCopyLog),
+                                Modifier.size(48.dp).pressable(RecoilKind.Button, CircleShape, onClick = onCopyLog),
                                 contentAlignment = Alignment.Center
-                            ) { Icon(copy.icon, copy.label, tint = OneUi.colors.onSurface, modifier = Modifier.size(24.dp)) }
+                            ) { Icon(copy.icon, copy.label, tint = Style.colors.onSurface, modifier = Modifier.size(24.dp)) }
                         }
                     }
                     if (expanded) {
@@ -529,7 +526,7 @@ fun SenderScreen(
                                 modifier = Modifier.weight(1f).fillMaxHeight(),
                                 contentPadding = PaddingValues(bottom = 24.dp)
                             ) {
-                                item(key = "wide-log-label") { OneUiSectionLabel("Protocol log") }
+                                item(key = "wide-log-label") { SectionLabel("Protocol log") }
                                 logLines()
                             }
                         }
@@ -547,12 +544,12 @@ fun SenderScreen(
                 title = heroTitle,
                 subtitle = heroSubtitle,
                 actions = tabActions,
-                upIcon = painterResource(R.drawable.oui_fallback_expand_less),
+                upIcon = AppIcon.UP.painter(),
                 hazeState = hazeState,
                 listState = activeListState,
                 bottomBar = { barModifier ->
                     OneUiFloatingBottomBar(
-                        items = navItems,
+                        items = oneUiItems,
                         selectedIndex = selectedTab.ordinal,
                         onSelect = ::selectTab,
                         hazeState = hazeState,
@@ -571,9 +568,9 @@ fun SenderScreen(
 private fun ReportProblemDialog(saveLogs: Boolean, onDismiss: () -> Unit, onShare: () -> Unit, onOpenGitHub: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = OneUi.colors.surface,
-        titleContentColor = OneUi.colors.onSurface,
-        textContentColor = OneUi.colors.onSurfaceVariant,
+        containerColor = Style.colors.surface,
+        titleContentColor = Style.colors.onSurface,
+        textContentColor = Style.colors.onSurfaceVariant,
         title = { Text("Report a problem") },
         text = {
             Text(
@@ -583,11 +580,11 @@ private fun ReportProblemDialog(saveLogs: Boolean, onDismiss: () -> Unit, onShar
                     if (saveLogs) "" else "\n\nSave logs is off, so only recent activity is included."
             )
         },
-        confirmButton = { OneUiTextButton("Open GitHub", onClick = onOpenGitHub) },
+        confirmButton = { QuietButton("Open GitHub", onClick = onOpenGitHub) },
         dismissButton = {
             Row {
-                OneUiTextButton("Cancel", onClick = onDismiss)
-                OneUiTextButton("Share instead", onClick = onShare)
+                QuietButton("Cancel", onClick = onDismiss)
+                QuietButton("Share instead", onClick = onShare)
             }
         }
     )
@@ -601,7 +598,7 @@ private fun OneUiNavigationSideRail(
     expanded: Boolean,
     onSelect: (Int) -> Unit,
 ) {
-    val c = OneUi.colors
+    val c = Style.colors
     val railWidth = if (expanded) 220.dp else 88.dp
     Column(
         Modifier
@@ -614,7 +611,7 @@ private fun OneUiNavigationSideRail(
         if (expanded) {
             Text(
                 "CarPlay Sender",
-                style = OneUi.type.toolbarTitle,
+                style = Style.type.toolbarTitle,
                 color = c.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -633,7 +630,7 @@ private fun OneUiNavigationSideRail(
                         .height(48.dp)
                         .clip(shape)
                         .then(if (selected) Modifier.background(c.selectedCapsule, shape) else Modifier)
-                        .recoilClickable(RecoilKind.Button, shape, role = Role.Tab) { onSelect(index) }
+                        .pressable(RecoilKind.Button, shape, role = Role.Tab) { onSelect(index) }
                         .padding(horizontal = 16.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(14.dp)
@@ -651,7 +648,7 @@ private fun OneUiNavigationSideRail(
                     }
                     Text(
                         item.label,
-                        style = OneUi.type.listPrimary.copy(fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal),
+                        style = Style.type.listPrimary.copy(fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal),
                         color = c.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -664,7 +661,7 @@ private fun OneUiNavigationSideRail(
                         .height(56.dp)
                         .clip(shape)
                         .then(if (selected) Modifier.background(c.selectedCapsule, shape) else Modifier)
-                        .recoilClickable(RecoilKind.Button, shape, role = Role.Tab) { onSelect(index) },
+                        .pressable(RecoilKind.Button, shape, role = Role.Tab) { onSelect(index) },
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center
                 ) {
@@ -682,7 +679,7 @@ private fun OneUiNavigationSideRail(
                     Spacer(Modifier.height(2.dp))
                     Text(
                         item.label,
-                        style = OneUi.type.navLabel.copy(fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal),
+                        style = Style.type.navLabel.copy(fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal),
                         color = c.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -699,23 +696,27 @@ private fun LastVehicleCard(vehicle: LastConnectedVehicle, onReconnect: () -> Un
         LastConnectedVehicle.Kind.BLUETOOTH -> "Bluetooth · ${vehicle.addressOrHost}"
         LastConnectedVehicle.Kind.LAN -> "Wi-Fi · ${vehicle.addressOrHost}:${vehicle.port}"
     }
-    OneUiCardGroup {
-        OneUiListRow(
+    if (Style.expressive) {
+        val line = if (vehicle.connectedAtMs > 0L) "Last connected ${formatLastConnected(vehicle.connectedAtMs)}" else endpointSummary
+        return ExpressiveCarCard(vehicle.name, line, CarState.AWAY, "Reconnect", onReconnect)
+    }
+    CardGroup {
+        ListRow(
             title = vehicle.name,
             summary = endpointSummary,
-            leadingIcon = painterResource(R.drawable.oui_list_ic_car),
-            leadingCircleColor = OneUi.colors.accent,
+            leadingIcon = AppIcon.CAR.painter(),
+            leadingCircleColor = Style.colors.accent,
             showDivider = vehicle.connectedAtMs > 0L
         )
         if (vehicle.connectedAtMs > 0L) {
-            OneUiListRow(
+            ListRow(
                 title = "Last connected",
                 value = formatLastConnected(vehicle.connectedAtMs),
                 showDivider = false
             )
         }
         Box(Modifier.fillMaxWidth().padding(16.dp)) {
-            OneUiCapsuleButton("Reconnect", Modifier.fillMaxWidth(), onClick = onReconnect)
+            ActionButton("Reconnect", Modifier.fillMaxWidth(), onClick = onReconnect)
         }
     }
 }
@@ -760,23 +761,20 @@ private fun ShizukuBannerCard(
         )
         is ShizukuState.Ready -> return
     }
-    OneUiCardGroup {
-        OneUiListRow(
+    CardGroup {
+        ListRow(
             title = title,
             summary = summary,
-            leadingIcon = painterResource(R.drawable.oui_ic_info),
-            leadingCircleColor = OneUi.colors.accent,
+            leadingIcon = AppIcon.INFO.painter(),
+            leadingCircleColor = Style.colors.accent,
             showDivider = false,
             onClick = if (buttonLabel == null) onAction else null
         )
         if (state == ShizukuState.Connecting) {
-            LinearProgressIndicator(
-                modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, bottom = 16.dp),
-                color = OneUi.colors.accent
-            )
+            Waiting()
         } else if (buttonLabel != null) {
             Box(Modifier.fillMaxWidth().padding(16.dp)) {
-                OneUiCapsuleButton(buttonLabel, Modifier.fillMaxWidth(), onClick = onAction)
+                ActionButton(buttonLabel, Modifier.fillMaxWidth(), onClick = onAction)
             }
         }
     }
@@ -821,13 +819,13 @@ private fun ShizukuSettingsCard(
             onOpenShizukuApp
         )
     }
-    OneUiCardGroup {
-        OneUiListRow(
+    CardGroup {
+        ListRow(
             title = "Shizuku service",
             value = value,
             summary = summary,
-            leadingIcon = painterResource(R.drawable.oui_ic_info),
-            leadingCircleColor = OneUi.colors.accent,
+            leadingIcon = AppIcon.INFO.painter(),
+            leadingCircleColor = Style.colors.accent,
             showDivider = false,
             onClick = onClick
         )
@@ -837,7 +835,7 @@ private fun ShizukuSettingsCard(
 private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
 
 @Composable
-private fun AppDisplayRow(onClick: () -> Unit, showDivider: Boolean) = OneUiListRow(
+private fun AppDisplayRow(onClick: () -> Unit, showDivider: Boolean) = ListRow(
     "Car screen preview", summary = "Try the launcher and your apps here, without a car", showDivider = showDivider, onClick = onClick
 )
 
@@ -849,10 +847,10 @@ private fun UpdateCard(
 ) {
     val versionBadge = if (state.isBeta) "v${state.currentVersion} · Beta" else "v${state.currentVersion}"
     val avail = state.available
-    OneUiCardGroup {
+    CardGroup {
         if (avail != null) {
             val newLabel = if (avail.isBeta) "v${avail.versionName} (Beta)" else "v${avail.versionName}"
-            OneUiListRow(
+            ListRow(
                 title = "Update available: $newLabel",
                 summary = "Installed: $versionBadge · Checks automatically every 24h",
                 showDivider = avail.notes.isNotBlank()
@@ -860,26 +858,22 @@ private fun UpdateCard(
             if (avail.notes.isNotBlank()) {
                 Text(
                     text = avail.notes.take(400),
-                    style = OneUi.type.body,
-                    color = OneUi.colors.onSurfaceVariant,
+                    style = Style.type.body,
+                    color = Style.colors.onSurfaceVariant,
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp)
                 )
             }
             val progress = state.downloadProgress
             if (progress != null) {
-                LinearProgressIndicator(
-                    progress = { progress },
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
-                    color = OneUi.colors.accent
-                )
+                ProgressLine({ progress }, Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp))
             }
             state.error?.let { err ->
                 // INFERRED: semantic error tint harmonised with One UI dark/light surfaces.
-                Text(err, style = OneUi.type.caption, color = Color(0xFFFF6B6B), modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp))
+                Text(err, style = Style.type.caption, color = Style.colors.negative, modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp))
             }
             state.statusMessage?.let { msg ->
                 if (state.error == null) {
-                    Text(msg, style = OneUi.type.caption, color = OneUi.colors.onSurfaceVariant, modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp))
+                    Text(msg, style = Style.type.caption, color = Style.colors.onSurfaceVariant, modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp))
                 }
             }
             Box(Modifier.fillMaxWidth().padding(16.dp)) {
@@ -888,18 +882,18 @@ private fun UpdateCard(
                     state.downloadedApkPath != null -> "Install $newLabel"
                     else -> "Download & install $newLabel"
                 }
-                OneUiCapsuleButton(label, Modifier.fillMaxWidth(), enabled = progress == null, onClick = onDownloadUpdate)
+                ActionButton(label, Modifier.fillMaxWidth(), enabled = progress == null, onClick = onDownloadUpdate)
             }
         } else {
             val summary = state.error
                 ?: state.statusMessage
                 ?: if (state.lastCheckedMs > 0L) {
-                    val fmt = SimpleDateFormat("dd MMM, HH:mm", Locale.getDefault()).format(Date(state.lastCheckedMs))
+                    val fmt = SimpleDateFormat("dd MMM, HH:mm", LocalConfiguration.current.locales[0]).format(Date(state.lastCheckedMs))
                     "Checked $fmt · Auto-checks every 24h"
                 } else {
                     "Auto-checks GitHub releases every 24h"
                 }
-            OneUiListRow(
+            ListRow(
                 title = if (state.checking) "Checking for updates…" else "Check for updates",
                 value = versionBadge,
                 summary = summary,
@@ -912,21 +906,30 @@ private fun UpdateCard(
 
 @Composable
 private fun SessionCard(stage: SessionStage, target: Target, showing: String?, onStop: () -> Unit) {
-    OneUiCardGroup {
-        OneUiListRow(target.name, summary = describe(stage), leadingIcon = painterResource(R.drawable.oui_list_ic_car), leadingCircleColor = OneUi.colors.accent)
-        if (stage is SessionStage.Streaming) {
-            if (showing != null) OneUiListRow("Showing", value = showing)
-            OneUiListRow("Display", value = "${stage.display.widthPixels} × ${stage.display.heightPixels}, up to ${stage.display.maxFps} fps")
-            OneUiListRow("Sending", value = "%.0f fps, %d kbps, %d dropped".format(stage.videoFps, stage.videoBitrateKbps, stage.droppedFrames))
-        } else if (target is Target.PairNewCar && stage is SessionStage.BluetoothIap2) {
-            OneUiListRow(
-                "Pair from the car's screen",
-                summary = "Open \"Connect new device\" -> Apple CarPlay on the head unit while this phone is discoverable."
-            )
-        } else if (target is Target.Bluetooth && stage is SessionStage.BluetoothIap2) {
-            OneUiListRow("Start wireless CarPlay on the head unit", summary = "It connects to this phone over Bluetooth, then Wi-Fi.")
-        }
-        Box(Modifier.fillMaxWidth().padding(16.dp)) { OneUiCapsuleButton("Disconnect", Modifier.fillMaxWidth(), onClick = onStop) }
+    if (Style.expressive) Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        ExpressiveCarCard(target.name, describe(stage), if (stage is SessionStage.Streaming) CarState.CONNECTED else CarState.CONNECTING, "Disconnect", onStop)
+        CardGroup { SessionDetails(stage, target, showing) }
+    } else CardGroup {
+        ListRow(target.name, summary = describe(stage), leadingIcon = AppIcon.CAR.painter(), leadingCircleColor = Style.colors.accent)
+        if (stage !is SessionStage.Streaming) Waiting()
+        SessionDetails(stage, target, showing)
+        Box(Modifier.fillMaxWidth().padding(16.dp)) { ActionButton("Disconnect", Modifier.fillMaxWidth(), onClick = onStop) }
+    }
+}
+
+@Composable
+private fun SessionDetails(stage: SessionStage, target: Target, showing: String?) {
+    if (stage is SessionStage.Streaming) {
+        if (showing != null) ListRow("Showing", value = showing)
+        ListRow("Display", value = "${stage.display.widthPixels} × ${stage.display.heightPixels}, up to ${stage.display.maxFps} fps")
+        ListRow("Sending", value = "%.0f fps, %d kbps, %d dropped".format(stage.videoFps, stage.videoBitrateKbps, stage.droppedFrames))
+    } else if (target is Target.PairNewCar && stage is SessionStage.BluetoothIap2) {
+        ListRow(
+            "Pair from the car's screen",
+            summary = "Open \"Connect new device\" -> Apple CarPlay on the head unit while this phone is discoverable."
+        )
+    } else if (target is Target.Bluetooth && stage is SessionStage.BluetoothIap2) {
+        ListRow("Start wireless CarPlay on the head unit", summary = "It connects to this phone over Bluetooth, then Wi-Fi.")
     }
 }
 
@@ -937,30 +940,30 @@ private fun BluetoothCard(
     onConnect: (Target) -> Unit,
     onPairNewCar: () -> Unit
 ) {
-    OneUiCardGroup {
+    CardGroup {
         when {
-            paired == null -> OneUiListRow(
+            paired == null -> ListRow(
                 "Allow nearby devices", summary = "Needed to reach head units over Bluetooth and Wi-Fi.", showDivider = false, onClick = onGrant
             )
             else -> {
                 if (paired.isEmpty()) {
-                    OneUiListRow("No paired devices", summary = "Use \"Pair a new car\" below or pair in Android's Bluetooth settings.", showDivider = true)
+                    ListRow("No paired devices", summary = "Use \"Pair a new car\" below or pair in Android's Bluetooth settings.", showDivider = true)
                 } else {
                     paired.forEach { device ->
-                        OneUiListRow(
+                        ListRow(
                             device.name,
                             value = if (device.isHeadUnit) "CarPlay head unit" else null,
-                            leadingIcon = painterResource(R.drawable.oui_ic_audio_bluetooth),
+                            leadingIcon = AppIcon.BLUETOOTH.painter(),
                             showDivider = true,
                             onClick = { onConnect(Target.Bluetooth(device.name, device.address)) }
                         )
                     }
                 }
-                OneUiListRow(
+                ListRow(
                     "Pair a new car",
                     summary = "Make this phone discoverable as a CarPlay device",
-                    leadingIcon = painterResource(R.drawable.oui_list_ic_car),
-                    leadingCircleColor = OneUi.colors.accent,
+                    leadingIcon = AppIcon.CAR.painter(),
+                    leadingCircleColor = Style.colors.accent,
                     showDivider = false,
                     onClick = onPairNewCar
                 )
@@ -972,11 +975,11 @@ private fun BluetoothCard(
 @Composable
 private fun LanCard(receivers: List<DiscoveredReceiver>, address: String, onAddress: (String) -> Unit, onConnect: (Target) -> Unit) {
     val typed = parseAddress(address)
-    OneUiCardGroup {
+    CardGroup {
         receivers.forEach { receiver ->
-            OneUiListRow(
+            ListRow(
                 receiver.name, summary = "${receiver.host}:${receiver.port}",
-                leadingIcon = painterResource(R.drawable.oui_quick_panel_icon_wifi),
+                leadingIcon = AppIcon.WIFI.painter(),
                 onClick = { onConnect(Target.Lan(receiver.name, receiver.host, receiver.port)) }
             )
         }
@@ -985,22 +988,22 @@ private fun LanCard(receivers: List<DiscoveredReceiver>, address: String, onAddr
                 value = address,
                 onValueChange = onAddress,
                 singleLine = true,
-                textStyle = OneUi.type.listPrimary.copy(color = OneUi.colors.onSurface),
-                cursorBrush = SolidColor(OneUi.colors.accent),
+                textStyle = Style.type.listPrimary.copy(color = Style.colors.onSurface),
+                cursorBrush = SolidColor(Style.colors.accent),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
                 keyboardActions = KeyboardActions(onGo = { typed?.let(onConnect) }),
                 modifier = Modifier.weight(1f).semantics { contentDescription = "Head unit address" },
                 decorationBox = { field ->
                     Box(
-                        Modifier.height(48.dp).clip(CircleShape).background(OneUi.colors.surfaceContainer).padding(horizontal = 18.dp),
+                        Modifier.height(48.dp).clip(CircleShape).background(Style.colors.surfaceContainer).padding(horizontal = 18.dp),
                         contentAlignment = Alignment.CenterStart
                     ) {
-                        if (address.isEmpty()) Text("Address, such as 192.168.1.20", style = OneUi.type.body, color = OneUi.colors.onSurfaceVariant, maxLines = 1)
+                        if (address.isEmpty()) Text("Address, such as 192.168.1.20", style = Style.type.body, color = Style.colors.onSurfaceVariant, maxLines = 1)
                         field()
                     }
                 }
             )
-            OneUiCapsuleButton("Connect", enabled = typed != null) { typed?.let(onConnect) }
+            ActionButton("Connect", enabled = typed != null) { typed?.let(onConnect) }
         }
     }
 }

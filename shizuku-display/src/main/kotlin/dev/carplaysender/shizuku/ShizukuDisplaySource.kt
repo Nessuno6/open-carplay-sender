@@ -1,6 +1,5 @@
 package dev.carplaysender.shizuku
 
-import android.content.ComponentName
 import android.graphics.Bitmap
 import android.graphics.Rect
 import android.media.session.MediaSession
@@ -109,7 +108,9 @@ class ShizukuDisplaySource(
     suspend fun cover(area: Rect, panes: List<Rect>, icons: List<Bitmap>?, cardColor: Int) =
         withContext(Dispatchers.IO) { service.cover(displayId, area, panes.toTypedArray(), icons, cardColor) }
 
-    suspend fun glow(on: Boolean) = withContext(Dispatchers.IO) { service.glow(displayId, on) }
+    suspend fun glow(light: Int) = withContext(Dispatchers.IO) { service.glow(displayId, light) }
+
+    suspend fun isListening(packageName: String): Boolean = withContext(Dispatchers.IO) { service.isListening(packageName) }
 
     suspend fun uncover() = withContext(Dispatchers.IO) { service.uncover(displayId) }
 
@@ -129,8 +130,9 @@ class ShizukuDisplaySource(
     suspend fun raiseAndResize(window: CarWindow, bounds: Rect): Boolean =
         withContext(Dispatchers.IO) { service.raiseAndResize(displayId, window.taskId, bounds) }
 
-    suspend fun startAssistant(activity: ComponentName, bounds: Rect, screenshot: Boolean): Boolean =
-        withContext(Dispatchers.IO) { service.startAssistant(displayId, activity.packageName, activity.className, bounds, screenshot) }
+    /** @param action what to ask [className] for; empty for the phone's own assistant */
+    suspend fun startAssistant(packageName: String, className: String, action: String, listener: String, bounds: Rect, screenshot: Boolean): Boolean =
+        withContext(Dispatchers.IO) { service.startAssistant(displayId, packageName, className, action, listener, bounds, screenshot) }
 
     suspend fun mediaSession(): MediaSession.Token? = withContext(Dispatchers.IO) { service.mediaSession() }
 

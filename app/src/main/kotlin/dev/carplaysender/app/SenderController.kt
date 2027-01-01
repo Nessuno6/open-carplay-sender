@@ -7,6 +7,7 @@ import android.content.res.Configuration
 import android.os.Build
 import android.provider.Settings
 import dev.carplaysender.dashboard.DashboardDisplay
+import dev.carplaysender.launcher.Assistants
 import dev.carplaysender.launcher.CarPreferences
 import dev.carplaysender.protocol.api.ByteStreamTransport
 import dev.carplaysender.protocol.api.DisplayConfig
@@ -636,8 +637,8 @@ class SenderController(
                 }
                 rememberVehicle(v.copy(name = resolvedName, connectedAtMs = System.currentTimeMillis()))
             }
-            val assistantPkg = (source as? AppsCarScreen)?.assistantPackage ?: defaultAssistantPackage()
-            val controller = CarAudioController(context, control, assistantPkg) { protocolLog.info("AUDIO", it) }
+            val listener = { Assistants.choose(Assistants.installed(context), CarPreferences.get(context).settings.value.assistant)?.listener }
+            val controller = CarAudioController(context, control, listener) { protocolLog.info("AUDIO", it) }
             audio = controller
             appsService?.let { controller.setService(it) }
             Unit
@@ -697,7 +698,7 @@ class SenderController(
             }
             audio?.setService(null)
             val name = target.value?.name ?: "Head unit"
-            source = DashboardDisplay(context, encoder.surface, encoder.size.width, encoder.size.height, name, night).also { it.start(config) }
+            source = DashboardDisplay(context, encoder.surface, encoder.size.width, encoder.size.height, name, night, CarPreferences.get(context).settings.value.style).also { it.start(config) }
             (source as? DashboardDisplay)?.setNight(night) // it may have changed meanwhile
             showing.value = "Dashboard, because Shizuku isn't available"
             protocolLog.info("SCREEN", "Showing the dashboard")
@@ -728,14 +729,6 @@ class SenderController(
 
         override fun onChangeModes(request: ModeChangeRequest) {
             audio?.onChangeModes(request)
-        }
-
-        private fun defaultAssistantPackage(): String? {
-            val chosen = runCatching {
-                Settings.Secure.getString(context.contentResolver, "assistant")
-                    ?.let(android.content.ComponentName::unflattenFromString)?.packageName
-            }.getOrNull()
-            return chosen ?: "com.google.android.googlequicksearchbox"
         }
 
         suspend fun close() = mutex.withLock {

@@ -1,5 +1,6 @@
 package dev.carplaysender.launcher
 
+import dev.carplaysender.dashboard.style.AppIcon
 import android.os.Bundle
 import android.view.MotionEvent
 import android.view.ViewConfiguration
@@ -30,14 +31,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import dev.carplaysender.dashboard.oneui.OneUi
-import dev.carplaysender.dashboard.oneui.OneUiShapes
-import dev.carplaysender.dashboard.oneui.RecoilKind
-import dev.carplaysender.dashboard.oneui.recoilClickable
 import kotlin.math.hypot
+import dev.carplaysender.dashboard.oneui.RecoilKind
+import dev.carplaysender.dashboard.style.Style
+import dev.carplaysender.dashboard.style.pressable
 
 /**
  * The handle between two apps. Its window normally covers just the gap between them.
@@ -192,13 +191,13 @@ private fun SwapPill(modifier: Modifier, onSwap: () -> Unit) {
             .clip(CircleShape)
             .background(CarColors.Card)
             .border(1.dp, CarColors.Rim, CircleShape)
-            .recoilClickable(RecoilKind.Button, CircleShape, onClick = onSwap),
+            .pressable(RecoilKind.Button, CircleShape, onClick = onSwap),
         contentAlignment = Alignment.Center
     ) {
         Icon(
-            painterResource(R.drawable.oui_ic_swap_horiz),
+            AppIcon.SWAP.painter(),
             contentDescription = "Swap apps",
-            tint = OneUi.colors.onSurface,
+            tint = Style.colors.onSurface,
             modifier = Modifier.size(30.dp)
         )
     }
@@ -207,6 +206,6 @@ private fun SwapPill(modifier: Modifier, onSwap: () -> Unit) {
 @Composable
 private fun Bar(stacked: Boolean, modifier: Modifier) {
     Box(modifier.background(CarColors.Page), contentAlignment = Alignment.Center) {
-        Box(Modifier.size(if (stacked) 56.dp else 5.dp, if (stacked) 5.dp else 56.dp).clip(OneUiShapes.Capsule).background(OneUi.colors.onSurface))
+        Box(Modifier.size(if (stacked) 56.dp else 5.dp, if (stacked) 5.dp else 56.dp).clip(Style.shapes.capsule).background(if (Style.expressive) Style.colors.accent else Style.colors.onSurface))
     }
 }

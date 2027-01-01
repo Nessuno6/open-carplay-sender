@@ -44,7 +44,8 @@ import kotlin.math.abs
 class CarAudioController(
     private val context: Context,
     private val control: SessionControl,
-    private val assistantPackage: String?,
+    /** The app that records for the assistant, which gets the car's microphone. */
+    private val assistantListener: () -> String?,
     private val log: (String) -> Unit
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -562,7 +563,7 @@ class CarAudioController(
     }
 
     private fun resolveAssistantUid(): Int? {
-        val pkg = assistantPackage ?: return null
+        val pkg = assistantListener() ?: return null
         return runCatching { context.packageManager.getApplicationInfo(pkg, 0).uid }.getOrNull()
     }
 
