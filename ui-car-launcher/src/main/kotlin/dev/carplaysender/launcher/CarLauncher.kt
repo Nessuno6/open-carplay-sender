@@ -26,6 +26,7 @@ data class SplitApps(val first: String, val second: String, val third: String? =
 }
 
 data class CarUiState(
+    val dark: Boolean = true,
     val page: CarPage = CarPage.HOME,
     /** Packages of other apps visible on the car display, topmost first. */
     val visibleApps: List<String> = emptyList(),

@@ -614,6 +614,8 @@ class SenderController(
         @Volatile private var audio: CarAudioController? = null
         @Volatile private var encoder: ScreenEncoder? = null
         @Volatile private var source: DisplaySource? = null
+        /** Null until the car says so. */
+        @Volatile private var carNight: Boolean? = null
         @Volatile private var night =
             context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
 
@@ -678,10 +680,12 @@ class SenderController(
                         service = service,
                         surface = encoder.surface,
                         log = { protocolLog.info("APPS", it) },
+                        carNight = carNight,
                         onAssistantStarted = { audio?.prepareAssistantAudio() }
                     )
                     apps.start(config.copy(widthPixels = encoder.size.width, heightPixels = height, densityDpi = density))
                     source = apps
+                    carNight?.let(apps::setCarNight) // it may have changed meanwhile
                     audio?.setService(service)
                     showing.value = "Launcher and apps"
                     protocolLog.info("SCREEN", "Showing the launcher")
@@ -706,7 +710,9 @@ class SenderController(
 
         override fun onNightMode(night: Boolean) {
             this.night = night
-            (source as? DashboardDisplay)?.setNight(night) // the launcher is always dark
+            carNight = night
+            (source as? DashboardDisplay)?.setNight(night)
+            (source as? AppsCarScreen)?.setCarNight(night)
         }
 
         override fun onSiriRequest(action: Int) {

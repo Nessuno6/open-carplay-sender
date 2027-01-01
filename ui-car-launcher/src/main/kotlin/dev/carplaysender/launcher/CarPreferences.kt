@@ -23,7 +23,8 @@ data class CarSettings(
     /** Apps to open together, offered in the taskbar and among all apps. */
     val combos: List<Combo> = Combo.DEFAULTS,
     /** The assistant floats over the apps and does not see the phone's screen; otherwise it opens in a card. */
-    val assistantOverApps: Boolean = true
+    val assistantOverApps: Boolean = true,
+    val look: CarLook = CarLook.AUTO
 )
 
 /** The launcher's settings; one instance per process so every window sees changes at once. */
@@ -40,7 +41,8 @@ class CarPreferences private constructor(private val prefs: SharedPreferences) {
             messagePreview = prefs.getBoolean("message_preview", false),
             replies = prefs.getString("replies", null)?.lines()?.filter { it.isNotEmpty() } ?: DEFAULT_REPLIES,
             combos = prefs.getString("combos", null)?.lines()?.mapNotNull(Combo::decode) ?: Combo.DEFAULTS,
-            assistantOverApps = prefs.getBoolean("assistant_over_apps", true)
+            assistantOverApps = prefs.getBoolean("assistant_over_apps", true),
+            look = CarLook.entries.firstOrNull { it.name == prefs.getString("look", null) } ?: CarLook.AUTO
         )
     )
     val settings: StateFlow<CarSettings> = _settings.asStateFlow()
@@ -52,7 +54,8 @@ class CarPreferences private constructor(private val prefs: SharedPreferences) {
             .putStringSet("hidden", next.hiddenApps).putInt("dpi", next.baseDpi).putBoolean("taskbar", next.taskbar)
             .putBoolean("messages", next.messages).putBoolean("group_messages", next.groupMessages)
             .putBoolean("message_preview", next.messagePreview).putString("replies", next.replies.joinToString("\n"))
-            .putString("combos", next.combos.joinToString("\n") { it.encode() }).putBoolean("assistant_over_apps", next.assistantOverApps).apply()
+            .putString("combos", next.combos.joinToString("\n") { it.encode() }).putBoolean("assistant_over_apps", next.assistantOverApps)
+            .putString("look", next.look.name).apply()
     }
 
     companion object {

@@ -403,7 +403,7 @@ Commands are `POST /command` with a plist `{type, params}`. The phone sends them
 |---|---|
 | `hidSendReport` | Input. Holds the device's `uuid` and a `hidReport` |
 | `forceKeyFrame` | Send a keyframe now |
-| `setNightMode` | `nightMode` is true or false. Only the fallback dashboard changes |
+| `setNightMode` | `nightMode` is true or false. Changes between the light and dark look, unless the user chose one |
 | `requestSiri` | Voice button: `siriAction` 1 touched, 2 held, 3 released. The app starts the assistant on 2. A Mini sends only 1 and 3 for a short press, which starts the car's own voice control |
 | `changeModes` | The car wants the screen or sound, or gives it back |
 | `setLimitedUI` | The car asks for a simpler display while driving. Only logged |

@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -43,10 +44,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.carplaysender.dashboard.oneui.LocalOneUiColors
 import dev.carplaysender.dashboard.oneui.OneUi
+import dev.carplaysender.dashboard.oneui.OneUiDarkColors
 import dev.carplaysender.dashboard.oneui.OneUiDuration
 import dev.carplaysender.dashboard.oneui.OneUiEasing
-import dev.carplaysender.dashboard.oneui.OneUiGray
 import dev.carplaysender.dashboard.oneui.OneUiShapes
 import dev.carplaysender.dashboard.oneui.RecoilKind
 import dev.carplaysender.dashboard.oneui.recoilClickable
@@ -188,14 +190,15 @@ internal fun MusicCard(host: CarLauncherHost, state: CarUiState, fallback: CarAp
             Disc(Modifier.fillMaxSize())
         }
         if (app != null) Image(app.icon, app.label, Modifier.align(Alignment.TopEnd).padding(12.dp).size(36.dp))
-        Column(
+        // On a cover the text is white in the light look too.
+        CompositionLocalProvider(LocalOneUiColors provides if (now?.art != null) OneUiDarkColors else OneUi.colors) { Column(
             Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Bottom
         ) {
             val title = now?.title ?: if (fallback != null) "Nothing playing" else "No music app installed"
             Text(title, style = OneUi.type.toolbarTitle, color = OneUi.colors.onSurface, textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (!now?.artist.isNullOrEmpty()) {
-                Text(now!!.artist, style = OneUi.type.body, color = OneUiGray.G20, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(now!!.artist, style = OneUi.type.body, color = OneUi.colors.onSurface.copy(alpha = .8f), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             now?.progress?.let { MediaProgress(it, now.art, moving = now.playing && onScreen) }
             val controls = state.media?.transportControls.takeIf { now != null }
@@ -205,20 +208,21 @@ internal fun MusicCard(host: CarLauncherHost, state: CarUiState, fallback: CarAp
                 else Control(R.drawable.oui_fallback_play, "Play", controls != null) { controls?.play() }
                 Control(R.drawable.oui_fallback_skip_next, "Next", controls != null) { controls?.skipToNext() }
             }
-        }
+        } }
     }
 }
 
 /** The record Samsung Auto shows while there is no cover. */
 @Composable
 private fun Disc(modifier: Modifier) {
+    val colors = CarColors
     Canvas(modifier) {
         val middle = Offset(size.width / 2, size.height * .46f)
         val radius = minOf(size.width, size.height) * .36f
-        drawCircle(CarColors.DiscRing, radius * 1.16f, middle, style = Stroke(1.5.dp.toPx()))
-        drawCircle(CarColors.Disc, radius, middle)
-        drawCircle(CarColors.Card, radius * .32f, middle)
-        drawCircle(CarColors.Disc, radius * .2f, middle)
+        drawCircle(colors.DiscRing, radius * 1.16f, middle, style = Stroke(1.5.dp.toPx()))
+        drawCircle(colors.Disc, radius, middle)
+        drawCircle(colors.Card, radius * .32f, middle)
+        drawCircle(colors.Disc, radius * .2f, middle)
     }
 }
 
@@ -250,7 +254,7 @@ private fun AppGrid(catalog: AppCatalog?, title: String?, host: CarLauncherHost,
         ) {
             if (title == null) item(key = "settings") {
                 GridEntry("Car settings", onClick = { host.show(CarPage.SETTINGS) }) { size ->
-                    Box(Modifier.size(size).clip(OneUiShapes.TileSmall).background(OneUiGray.G95), contentAlignment = Alignment.Center) {
+                    Box(Modifier.size(size).clip(OneUiShapes.TileSmall).background(CarColors.Tile), contentAlignment = Alignment.Center) {
                         Icon(painterResource(R.drawable.oui_tw_ic_ab_setting_mtrl), null, tint = OneUi.colors.onSurface, modifier = Modifier.size(size * 0.6f))
                     }
                 }
@@ -259,7 +263,7 @@ private fun AppGrid(catalog: AppCatalog?, title: String?, host: CarLauncherHost,
             if (title == null) items(settings.combos.distinct(), key = { it.encode() }) { combo ->
                 val apps = combo.apps(catalog, settings)?.all?.mapNotNull { catalog?.find(it) } ?: return@items
                 GridEntry(apps.joinToString(" + ") { it.label }, onClick = { host.openCombo(combo) }) { size ->
-                    Box(Modifier.size(size).clip(OneUiShapes.TileSmall).background(OneUiGray.G95), contentAlignment = Alignment.Center) { ComboIcon(apps, size * .46f) }
+                    Box(Modifier.size(size).clip(OneUiShapes.TileSmall).background(CarColors.Tile), contentAlignment = Alignment.Center) { ComboIcon(apps, size * .46f) }
                 }
             }
             items(shown, key = { it.packageName }) { app ->

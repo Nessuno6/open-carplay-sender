@@ -4,7 +4,7 @@
 
 It is an open-source Android-to-CarPlay sender with a Samsung One UI–styled car launcher, live embedded map home screen, resizable & swappable split screen, full car audio (media, navigation prompts, and Gemini voice assistant with car microphone routing), and in-app beta auto-updates.
 
-> **Status:** Every version is currently flagged as **Beta** (`0.2.0-beta.x`). Tested against wireless CarPlay receivers (including DiPlay on Galaxy Tab S12 Ultra) with BMW/Mini NBT Evo wireless pairing and control-link support.
+> **Status:** `0.3.0-beta.1` is the **first public preview**: the first version meant for others to try. Everything before it was an early test build. It is still a **beta**, so expect rough edges. Tested against wireless CarPlay receivers (including DiPlay on Galaxy Tab S12 Ultra) with BMW/Mini NBT Evo wireless pairing and control-link support.
 
 ## Highlights
 
@@ -13,6 +13,7 @@ It is an open-source Android-to-CarPlay sender with a Samsung One UI–styled ca
 - **Split screen + One UI tap-to-swap handle**: Drag the divider to resize or close a pane, or tap the divider to open a floating swap pill (`⇄`) overlaying both live apps.
 - **Full car audio + Gemini**: Routes media (AAC-LC @ 48 kHz), prompts/navigation (Opus @ 48 kHz), and assistant speech + car microphone (Opus @ 48 kHz) over CarPlay audio streams.
 - **Connects by itself**: Starts CarPlay when a car you have used before connects over Bluetooth, without opening the app.
+- **Light and dark look**: Follows the car's day and night mode, or choose one in the car settings.
 - **App combinations**: Opens two or three apps together from the bar at the bottom, such as Maps 70%, Spotify 15% and favourite contacts 15%. Set them up in the phone app.
 - **Messages** (off by default): Shows new messages on the car screen, reads them aloud in their own language and sends your quick replies. Messages are not stored.
 - **In-app beta auto-updates**: Checks GitHub Releases (including beta prereleases) automatically every 24 hours via `WorkManager` and on app launch, notifies when a new beta is published, and downloads + installs the APK in-app via `FileProvider`.

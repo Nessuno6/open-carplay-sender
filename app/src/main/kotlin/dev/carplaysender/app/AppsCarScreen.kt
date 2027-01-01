@@ -3,6 +3,7 @@ package dev.carplaysender.app
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Rect
 import android.media.session.MediaController
 import android.os.RemoteException
@@ -16,8 +17,8 @@ import dev.carplaysender.launcher.CarPage
 import dev.carplaysender.launcher.CarPreferences
 import dev.carplaysender.launcher.CarUiState
 import androidx.compose.ui.graphics.asAndroidBitmap
-import dev.carplaysender.launcher.CAR_CARD_COLOR
-import dev.carplaysender.launcher.CAR_PAGE_COLOR
+import dev.carplaysender.launcher.carCardColor
+import dev.carplaysender.launcher.carPageColor
 import dev.carplaysender.launcher.CarDimens
 import dev.carplaysender.launcher.roundCorners
 import dev.carplaysender.launcher.Combo
@@ -68,6 +69,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
@@ -86,6 +89,8 @@ class AppsCarScreen(
     service: ICarDisplayService,
     surface: Surface,
     private val log: (String) -> Unit,
+    /** What the car asked for so far; null if nothing. */
+    @Volatile private var carNight: Boolean? = null,
     private val onAssistantStarted: suspend () -> Unit = {},
     onStats: (InjectionStats) -> Unit = {}
 ) : DisplaySource, CarLauncherHost {
@@ -123,7 +128,7 @@ class AppsCarScreen(
     override suspend fun start(config: DisplayConfig) {
         layout = CarLauncher.layout(config.widthPixels, config.heightPixels, config.densityDpi, CarPreferences.get(context).settings.value.taskbar)
         gap = (SplitHandleActivity.GAP.value * config.densityDpi / 160).roundToInt()
-        _state.update { it.copy(stacked = layout.stacked, assistant = assistant?.packageName) }
+        _state.update { it.copy(stacked = layout.stacked, dark = isDark(), assistant = assistant?.packageName) }
         display.start(config)
         CarLauncher.host.value = this
         try {
@@ -144,6 +149,7 @@ class AppsCarScreen(
             }
         }
         scope.launch { followDrag() }
+        scope.launch { CarPreferences.get(context).settings.map { it.look }.distinctUntilChanged().collect { updateLook() } }
         scope.launch { CarMessages.incoming.collect(::announce) }
         scope.launch {
             CarMessages.removed.collect { key ->
@@ -156,6 +162,7 @@ class AppsCarScreen(
                 mutex.withLock {
                     attempt("read the car display") {
                         refresh()
+                        updateLook() // the phone may have become light or dark
                         updateCorners()
                     }
                 }
@@ -342,11 +349,25 @@ class AppsCarScreen(
     private suspend fun cover(split: SplitApps, share: Float, sideShare: Float = side, withIcons: Boolean = true) {
         val parts = layout.split(split, share, gap, sideShare)
         val icons = if (withIcons) split.all.mapNotNull { iconOf(it)?.asAndroidBitmap() } else null
-        display.cover(layout.content, split.all.map { parts.of(split, it)!! }, icons?.takeIf { it.size == split.all.size }, CAR_CARD_COLOR)
+        display.cover(layout.content, split.all.map { parts.of(split, it)!! }, icons?.takeIf { it.size == split.all.size }, carCardColor(_state.value.dark))
+    }
+
+    private fun isDark(): Boolean {
+        val phone = context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+        return CarPreferences.get(context).settings.value.look.isDark(carNight, phone)
+    }
+
+    private fun updateLook() = _state.update { it.copy(dark = isDark()) }
+
+    /** The car switched to day or night, for instance with its headlights. */
+    fun setCarNight(night: Boolean) {
+        carNight = night
+        act("change the look") { updateLook() }
     }
 
     private var corners = IntArray(0)
     private var framed: Rect? = null
+    private var cornerColor: Int? = null
 
     /** Our windows in the colour of the page. One UI cuts their corners off, which shows what is below. */
     private val pageWindows = setOf(sidebar, home, handle, sideHandle) + ownApps.values
@@ -371,9 +392,11 @@ class AppsCarScreen(
             ?.takeIf { (i, window) -> windows.take(i).none { Rect.intersects(it.bounds, window.bounds) } }?.value?.bounds
         val top = open.firstOrNull { it.activity !in keyless && it.activity != sidebar }
         display.glow(top != null && isAssistantOverlay(top.app))
-        if (next.contentEquals(corners) && card == framed) return
-        display.setCorners(next, radius, CAR_PAGE_COLOR, card, (CarDimens.AssistantFrame.value * layout.densityDpi / 160).roundToInt())
+        val color = carPageColor(_state.value.dark)
+        if (next.contentEquals(corners) && card == framed && color == cornerColor) return
+        display.setCorners(next, radius, color, card, (CarDimens.AssistantFrame.value * layout.densityDpi / 160).roundToInt())
         corners = next
+        cornerColor = color
         framed = card
     }
 

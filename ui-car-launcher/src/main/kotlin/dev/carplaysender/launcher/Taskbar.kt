@@ -18,6 +18,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -34,6 +35,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.carplaysender.dashboard.oneui.OneUi
+import dev.carplaysender.dashboard.oneui.OneUiGray
 import dev.carplaysender.dashboard.oneui.RecoilKind
 import dev.carplaysender.dashboard.oneui.recoilClickable
 
@@ -53,7 +55,10 @@ class TaskbarActivity : CarActivity() {
 internal fun Taskbar(host: CarLauncherHost, catalog: AppCatalog?) {
     val settings by CarPreferences.get(LocalContext.current).settings.collectAsStateWithLifecycle()
     val state by host.state.collectAsStateWithLifecycle()
-    BoxWithConstraints(Modifier.fillMaxSize().background(CarColors.Taskbar).padding(horizontal = 12.dp)) {
+    BoxWithConstraints(
+        Modifier.fillMaxSize().background(CarColors.Page).padding(top = CarDimens.TaskbarGap, end = CarDimens.Margin, bottom = CarDimens.Margin)
+            .clip(CircleShape).background(CarColors.Sidebar).padding(horizontal = 12.dp)
+    ) {
         // In the middle like DeX, unless the navigation keys would be in the way.
         val room = ((maxWidth - KeyWidth * 4) / KeyWidth).toInt().coerceAtLeast(0)
         val combos = settings.combos.mapNotNull { combo -> combo.apps(catalog, settings)?.let { combo to it } }.take(room)
@@ -72,9 +77,9 @@ internal fun Taskbar(host: CarLauncherHost, catalog: AppCatalog?) {
             }
         }
         Row(Modifier.align(Alignment.CenterEnd), verticalAlignment = Alignment.CenterVertically) {
-            Key("Last app", host::openLast) { Glyph { lines() } }
-            Key("Home", host::home) { Glyph { roundedSquare() } }
-            Key("Back", host::back) { Glyph { chevron() } }
+            Key("Last app", host::openLast) { Glyph { lines(it) } }
+            Key("Home", host::home) { Glyph { roundedSquare(it) } }
+            Key("Back", host::back) { Glyph { chevron(it) } }
         }
     }
 }
@@ -82,7 +87,7 @@ internal fun Taskbar(host: CarLauncherHost, catalog: AppCatalog?) {
 @Composable
 private fun Key(label: String, onClick: () -> Unit, selected: Boolean = false, content: @Composable BoxScope.() -> Unit) {
     Box(
-        Modifier.size(width = KeyWidth, height = CarDimens.Taskbar).semantics { contentDescription = label }
+        Modifier.size(width = KeyWidth, height = KeyHeight).semantics { contentDescription = label }
             .recoilClickable(RecoilKind.Button, CircleShape, onClick = onClick)
             .padding(vertical = 4.dp).background(if (selected) OneUi.colors.selectedCapsule else Color.Transparent, CircleShape),
         contentAlignment = Alignment.Center, content = content
@@ -90,30 +95,33 @@ private fun Key(label: String, onClick: () -> Unit, selected: Boolean = false, c
 }
 
 @Composable
-private fun Glyph(draw: DrawScope.() -> Unit) = Canvas(Modifier.size(18.dp), draw)
+private fun Glyph(draw: DrawScope.(Color) -> Unit) {
+    val color = if (OneUi.colors.isDark) OneUiGray.G15 else OneUiGray.G80
+    Canvas(Modifier.size(18.dp)) { draw(color) }
+}
 
 private val KeyWidth = 56.dp
-private val KeyColor = Color(0xFFE4E4E7)
+private val KeyHeight = CarDimens.Taskbar - CarDimens.TaskbarGap - CarDimens.Margin
 
-private fun DrawScope.lines() {
+private fun DrawScope.lines(color: Color) {
     for (x in listOf(.16f, .5f, .84f)) {
-        drawLine(KeyColor, Offset(size.width * x, size.height * .12f), Offset(size.width * x, size.height * .88f), 2.dp.toPx(), StrokeCap.Round)
+        drawLine(color, Offset(size.width * x, size.height * .12f), Offset(size.width * x, size.height * .88f), 2.dp.toPx(), StrokeCap.Round)
     }
 }
 
-private fun DrawScope.roundedSquare() {
+private fun DrawScope.roundedSquare(color: Color) {
     val inset = size.width * .08f
     drawRoundRect(
-        KeyColor, Offset(inset, inset), Size(size.width - inset * 2, size.height - inset * 2),
+        color, Offset(inset, inset), Size(size.width - inset * 2, size.height - inset * 2),
         CornerRadius(5.5.dp.toPx()), Stroke(2.dp.toPx())
     )
 }
 
-private fun DrawScope.chevron() {
+private fun DrawScope.chevron(color: Color) {
     val path = Path().apply {
         moveTo(size.width * .68f, size.height * .1f)
         lineTo(size.width * .28f, size.height * .5f)
         lineTo(size.width * .68f, size.height * .9f)
     }
-    drawPath(path, KeyColor, style = Stroke(2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+    drawPath(path, color, style = Stroke(2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
 }

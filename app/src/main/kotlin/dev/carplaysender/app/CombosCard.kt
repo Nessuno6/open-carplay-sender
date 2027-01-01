@@ -33,9 +33,10 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.carplaysender.dashboard.oneui.OneUi
 import dev.carplaysender.dashboard.oneui.OneUiCardGroup
-import dev.carplaysender.dashboard.oneui.OneUiChip
 import dev.carplaysender.dashboard.oneui.OneUiListRow
 import dev.carplaysender.dashboard.oneui.OneUiTextButton
+import dev.carplaysender.dashboard.oneui.OneUiTickOption
+import dev.carplaysender.dashboard.oneui.OneUiTickRow
 import dev.carplaysender.launcher.CarPreferences
 import dev.carplaysender.launcher.Combo
 import dev.carplaysender.launcher.FAVOURITES_APP
@@ -99,7 +100,7 @@ private fun ComboEditor(combo: Combo, names: Map<String, String>, onChange: (Com
         OneUiListRow(title, value = combo.slots.getOrNull(slot)?.let { names[it] ?: "Missing app" } ?: "None", showDivider = false, onClick = { picking = slot })
     }
     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-        for (share in Combo.SHARES) OneUiChip("$share%", selected = combo.share == share) { onChange(combo.copy(share = share)) }
+        for (share in Combo.SHARES) OneUiTickOption("$share%", ticked = combo.share == share) { onChange(combo.copy(share = share)) }
         OneUiTextButton("Remove", onClick = onRemove)
     }
     picking?.let { slot ->
@@ -111,9 +112,9 @@ private fun ComboEditor(combo: Combo, names: Map<String, String>, onChange: (Com
             title = { Text("Choose an app") },
             text = {
                 LazyColumn(Modifier.heightIn(max = 420.dp)) {
-                    if (slot == 2) item { OneUiListRow("None", showDivider = false) { picking = null; onChange(combo.copy(slots = combo.slots.take(2))) } }
+                    if (slot == 2) item { OneUiTickRow("None", ticked = combo.slots.size < 3, single = true) { picking = null; onChange(combo.copy(slots = combo.slots.take(2))) } }
                     items(choices, key = { it.first }) { (id, name) ->
-                        OneUiListRow(name, showDivider = false) {
+                        OneUiTickRow(name, ticked = id == combo.slots.getOrNull(slot), single = true) {
                             picking = null
                             onChange(combo.copy(slots = if (slot < combo.slots.size) combo.slots.toMutableList().apply { set(slot, id) } else combo.slots + id))
                         }

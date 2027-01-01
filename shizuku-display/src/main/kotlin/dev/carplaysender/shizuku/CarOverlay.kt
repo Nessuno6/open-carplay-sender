@@ -28,6 +28,9 @@ import android.view.animation.PathInterpolator
 internal class CarOverlay(private val displayId: Int, private val width: Int, private val height: Int) {
     private val thread = HandlerThread("CarOverlay").apply { start() }
     private val handler = Handler(thread.looper)
+    /** Below all windows: One UI cuts their corners off, and nothing would be black there. */
+    private val backdrop = Layer("CarBackdrop", Int.MIN_VALUE + 10)
+    private var backdropColor: Int? = null
     private val corners = Layer("CarCorners", TOP)
     private val cards = Layer("CarCards", TOP + 1)
     private val light = Layer("CarGlow", TOP + 2, GLOW_SCALE)
@@ -42,6 +45,12 @@ internal class CarOverlay(private val displayId: Int, private val width: Int, pr
     /** @param points three numbers for each corner: x, y and which corner, clockwise from the top left */
     fun setCorners(points: IntArray, newRadius: Int, color: Int, floating: Rect?, frameWidth: Int) = post {
         radius = newRadius.toFloat()
+        if (color != backdropColor) {
+            backdrop.draw { it.drawColor(color) }
+            backdropColor = color
+            // Readable on both looks.
+            grip.color = if (Color.luminance(color) > .5f) Color.BLACK else Color.WHITE
+        }
         back.color = color
         if (points.isEmpty() && floating == null) return@post corners.hide()
         // What a round corner at the top left leaves out.
@@ -149,6 +158,7 @@ internal class CarOverlay(private val displayId: Int, private val width: Int, pr
             handler.removeCallbacks(fade)
             handler.removeCallbacks(shine)
             light.remove()
+            backdrop.remove()
             corners.remove()
             cards.remove()
         }

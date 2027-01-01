@@ -73,7 +73,7 @@ class MessageAlertActivity : CarActivity() {
 @Composable
 internal fun MessageAlert(host: CarLauncherHost, message: CarMessage, app: CarApp?) {
     Column(
-        Modifier.fillMaxSize().clip(CarDimens.Panel).background(CarColors.Card).border(1.dp, Color.White.copy(alpha = .12f), CarDimens.Panel)
+        Modifier.fillMaxSize().clip(CarDimens.Panel).background(CarColors.Card).border(1.dp, CarColors.Rim, CarDimens.Panel)
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.SpaceBetween
     ) {

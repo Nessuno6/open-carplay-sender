@@ -72,15 +72,17 @@ internal fun MediaProgress(progress: TrackProgress, art: ImageBitmap?, moving: B
     }
     val fraction = position.toFloat() / progress.durationMs
     Column(Modifier.fillMaxWidth().padding(top = 2.dp).semantics(mergeDescendants = true) { progressBarRangeInfo = ProgressBarRangeInfo(fraction, 0f..1f) }) {
-        Canvas(Modifier.fillMaxWidth().height(24.dp)) { drawBar(fraction, color, swell, seconds) }
+        val trackColor = if (OneUi.colors.isDark) Color.White.copy(alpha = .4f) else Color.Black.copy(alpha = .14f)
+        val timeColor = if (OneUi.colors.isDark) Color(0xB3FAFAFA) else OneUi.colors.onSurfaceVariant
+        Canvas(Modifier.fillMaxWidth().height(24.dp)) { drawBar(fraction, color, trackColor, swell, seconds) }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(trackTime(position), style = OneUi.type.caption, color = TimeColor, maxLines = 1)
-            Text(trackTime(progress.durationMs), style = OneUi.type.caption, color = TimeColor, maxLines = 1)
+            Text(trackTime(position), style = OneUi.type.caption, color = timeColor, maxLines = 1)
+            Text(trackTime(progress.durationMs), style = OneUi.type.caption, color = timeColor, maxLines = 1)
         }
     }
 }
 
-private fun DrawScope.drawBar(fraction: Float, color: Color, swell: Float, seconds: Float) {
+private fun DrawScope.drawBar(fraction: Float, color: Color, trackColor: Color, swell: Float, seconds: Float) {
     val track = 5.dp.toPx()
     val radius = 8.dp.toPx()
     val middle = size.height - radius
@@ -89,7 +91,7 @@ private fun DrawScope.drawBar(fraction: Float, color: Color, swell: Float, secon
     val thumb = radius + (size.width - radius * 2) * fraction
 
     val rest = thumb + radius + 3.5.dp.toPx()
-    if (rest < size.width - track) drawRoundRect(Color.White.copy(alpha = .4f), Offset(rest, top), Size(size.width - rest, track), round)
+    if (rest < size.width - track) drawRoundRect(trackColor, Offset(rest, top), Size(size.width - rest, track), round)
 
     if (swell > 0f) {
         // Shortly after the start there is no room for full waves.
@@ -153,4 +155,3 @@ internal fun vividColor(art: Bitmap): Int? {
 private const val HUES = 24
 private const val WAVE_STEPS = 48
 private const val WAVE_FRAME_MS = 50L
-private val TimeColor = Color(0xB3FAFAFA)

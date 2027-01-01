@@ -46,7 +46,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.carplaysender.dashboard.oneui.OneUi
 import dev.carplaysender.dashboard.oneui.OneUiDuration
 import dev.carplaysender.dashboard.oneui.OneUiEasing
-import dev.carplaysender.dashboard.oneui.OneUiGray
 import dev.carplaysender.dashboard.oneui.OneUiShapes
 import dev.carplaysender.dashboard.oneui.RecoilKind
 import dev.carplaysender.dashboard.oneui.recoilClickable
@@ -189,26 +188,27 @@ private fun AssistantSlot(catalog: AppCatalog?, assistant: String?, size: Dp, on
 @Composable
 private fun AppsSlot(size: Dp, onClick: () -> Unit) {
     Box(
-        Modifier.size(size).clip(OneUiShapes.TileSmall).background(OneUiGray.G95).semantics { contentDescription = "All apps" }
+        Modifier.size(size).clip(OneUiShapes.TileSmall).background(CarColors.Tile).semantics { contentDescription = "All apps" }
             .recoilClickable(RecoilKind.Button, OneUiShapes.TileSmall, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
+        val dots = DRAWER_DOTS + CarColors.LastDrawerDot
         Canvas(Modifier.fillMaxSize(0.5f)) {
             val dot = this.size.width * .2f
-            for ((i, color) in DRAWER_DOTS.withIndex()) {
+            for ((i, color) in dots.withIndex()) {
                 drawCircle(color, dot, Offset(this.size.width * (.24f + .52f * (i % 2)), this.size.height * (.24f + .52f * (i / 2))))
             }
         }
     }
 }
 
-private val DRAWER_DOTS = listOf(Color(0xFF4D9BFF), Color(0xFF5BD67A), Color(0xFF9B7BFF), Color(0xFFF2F2F5))
+private val DRAWER_DOTS = listOf(Color(0xFF4D9BFF), Color(0xFF5BD67A), Color(0xFF9B7BFF))
 
 @Composable
 private fun GlyphSlot(icon: Painter, label: String, size: Dp, active: Boolean = false, onClick: () -> Unit) {
     Box(
-        Modifier.size(size).clip(OneUiShapes.TileSmall).background(if (active) OneUi.colors.accent else OneUiGray.G95)
+        Modifier.size(size).clip(OneUiShapes.TileSmall).background(if (active) OneUi.colors.accent else CarColors.Tile)
             .recoilClickable(RecoilKind.Button, OneUiShapes.TileSmall, onClick = onClick),
         contentAlignment = Alignment.Center
-    ) { Icon(icon, label, tint = OneUi.colors.onSurface, modifier = Modifier.fillMaxSize(0.56f)) }
+    ) { Icon(icon, label, tint = if (active) Color.White else OneUi.colors.onSurface, modifier = Modifier.fillMaxSize(0.56f)) }
 }

@@ -191,7 +191,7 @@ private fun SwapPill(modifier: Modifier, onSwap: () -> Unit) {
             .shadow(12.dp, CircleShape)
             .clip(CircleShape)
             .background(CarColors.Card)
-            .border(1.dp, Color.White.copy(alpha = 0.16f), CircleShape)
+            .border(1.dp, CarColors.Rim, CircleShape)
             .recoilClickable(RecoilKind.Button, CircleShape, onClick = onSwap),
         contentAlignment = Alignment.Center
     ) {

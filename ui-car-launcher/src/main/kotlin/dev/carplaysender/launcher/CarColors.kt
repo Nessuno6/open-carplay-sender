@@ -1,29 +1,87 @@
 package dev.carplaysender.launcher
 
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.dp
+import dev.carplaysender.dashboard.oneui.OneUi
+import dev.carplaysender.dashboard.oneui.OneUiGray
 
-/** Colours of the car screen, which is always dark, measured from Samsung Auto. The rest comes from the One UI tokens. */
-internal object CarColors {
-    /** One flat colour, because several windows have to look like one page. Same as `car_background`. */
-    val Page = Color(0xFF0A111D)
-    val Sidebar = Brush.verticalGradient(listOf(Color(0xFF36353F), Color(0xFF2E323D)))
-    val Taskbar = Color(0xFF05080F)
-    val Charging = Color(0xFF3DDC84)
-    val Card = Color(0xFF34353B)
-    val MapCard = Color(0xFF24262A)
-    val Shortcuts = Color(0xFF424347)
-    val Disc = Color(0xFF45464D)
-    val DiscRing = Color(0xFF3E3F46)
+/** Colours of the car screen that the One UI tokens lack. */
+@Immutable
+internal class CarPalette(
+    /** One flat colour, because several windows have to look like one page. */
+    val Page: Color,
+    /** The floating bars at the side and the bottom. */
+    val Sidebar: Brush,
+    val Charging: Color,
+    val Card: Color,
+    val MapCard: Color,
+    val Shortcuts: Color,
+    /** Behind the launcher's own symbols. */
+    val Tile: Color,
+    val LastDrawerDot: Color,
+    val Disc: Color,
+    val DiscRing: Color,
+    /** The thin edge of what lies over something else. */
+    val Rim: Color
+) {
+    /** Makes white text readable on any cover, so it is the same in both. */
     val ArtScrim = Brush.verticalGradient(listOf(Color(0x33000000), Color(0xB3000000)))
 }
 
+/** Measured from Samsung Auto. */
+private val DarkPalette = CarPalette(
+    Page = Color(0xFF0A111D), // same as `car_background`
+    Sidebar = Brush.verticalGradient(listOf(Color(0xFF36353F), Color(0xFF2E323D))),
+    Charging = Color(0xFF3DDC84),
+    Card = Color(0xFF34353B),
+    MapCard = Color(0xFF24262A),
+    Shortcuts = Color(0xFF424347),
+    Tile = OneUiGray.G95,
+    LastDrawerDot = Color(0xFFF2F2F5),
+    Disc = Color(0xFF45464D),
+    DiscRing = Color(0xFF3E3F46),
+    Rim = Color(0x24FFFFFF)
+)
+
+/** One UI's light grays. */
+private val LightPalette = CarPalette(
+    Page = OneUiGray.G05,
+    Sidebar = SolidColor(OneUiGray.G01),
+    Charging = Color(0xFF1FA463),
+    Card = OneUiGray.G01,
+    MapCard = OneUiGray.G01,
+    Shortcuts = OneUiGray.G15,
+    Tile = OneUiGray.G15,
+    LastDrawerDot = OneUiGray.G60,
+    Disc = OneUiGray.G15,
+    DiscRing = OneUiGray.G10,
+    Rim = Color(0x1A000000)
+)
+
+internal val CarColors: CarPalette
+    @Composable @ReadOnlyComposable get() = if (OneUi.colors.isDark) DarkPalette else LightPalette
+
 /** The same colours for what the Shizuku service draws. */
-val CAR_PAGE_COLOR: Int = CarColors.Page.toArgb()
-val CAR_CARD_COLOR: Int = CarColors.Card.toArgb()
+fun carPageColor(dark: Boolean): Int = (if (dark) DarkPalette else LightPalette).Page.toArgb()
+fun carCardColor(dark: Boolean): Int = (if (dark) DarkPalette else LightPalette).Card.toArgb()
+
+/** When the car screen is light. [AUTO] does what the car asks for, or is like the phone if the car says nothing. */
+enum class CarLook {
+    AUTO, LIGHT, DARK;
+
+    fun isDark(carNight: Boolean?, phoneNight: Boolean): Boolean = when (this) {
+        AUTO -> carNight ?: phoneNight
+        LIGHT -> false
+        DARK -> true
+    }
+}
 
 /** Distances that several windows share, so that together they look like one page. */
 object CarDimens {
@@ -38,6 +96,8 @@ object CarDimens {
     val MapTop = Radius
     /** The bar below the live map, with the shortcuts. */
     val MapBar = 66.dp
-    val Taskbar = 52.dp
+    /** The bar itself is this less the gap above and the margin below, which ends level with the sidebar. */
+    val Taskbar = 68.dp
+    val TaskbarGap = 6.dp
     internal val Panel = RoundedCornerShape(Radius)
 }
