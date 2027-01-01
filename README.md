@@ -35,7 +35,7 @@ No. It uses [Shizuku](https://shizuku.rikka.app/), which works without root. Wit
 
 ### Does it work with my car?
 
-It is a beta, so please try it and report back. It has been tested against the DiPlay receiver on a tablet. Support for BMW and Mini head units (NBT Evo, EntryNav2) is built in but still being tested in cars. Your car or adapter needs **wireless** CarPlay; a USB-only CarPlay connection is not supported.
+It is a beta, so please try it and report back. It has been tested against the DiPlay receiver on a tablet. It also connects to a Mini F60 (EntryEVO) and shows its picture there; other BMW and Mini head units (NBT Evo, EntryNav2) are supported but untested. Your car or adapter needs **wireless** CarPlay; a USB-only CarPlay connection is not supported.
 
 ### Is it the same as Android Auto?
 

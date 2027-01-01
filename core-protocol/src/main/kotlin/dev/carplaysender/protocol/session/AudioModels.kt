@@ -141,6 +141,8 @@ object CarPlayAudio {
     const val SPEECH_SPEAKING = 1
     const val SPEECH_RECOGNIZING = 2
 
+    /** The button was touched. A short press ends here: on a Mini it starts the car's own voice control. */
+    const val SIRI_PREPARE = 1
     const val SIRI_BUTTON_DOWN = 2
     const val SIRI_BUTTON_UP = 3
 }

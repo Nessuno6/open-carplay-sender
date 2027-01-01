@@ -667,6 +667,10 @@ class SenderController(
             }
         }
 
+        override fun onRequestUi(url: String) {
+            (source as? AppsCarScreen)?.openForCar(url)
+        }
+
         override fun onChangeModes(request: ModeChangeRequest) {
             audio?.onChangeModes(request)
         }

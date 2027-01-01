@@ -102,7 +102,7 @@ Not reproducible: Samsung's brief ("Now Brief") and other private services have 
 | 3 | Shizuku virtual display proof of concept, previewed on the phone | Done |
 | 4 | Feed the Shizuku display into the CarPlay encoder; `ui-car-launcher` with dock, switcher, split screen and knob focus; automatic fallback | Done, tested against DiPlay on a tablet |
 | 5 | Audio: media, navigation prompts, microphone/assistant, VoIP readiness | Done, tested against DiPlay on a tablet (media AAC-LC, Maps prompts Opus, Gemini mic via `r_submix`) |
-| 6 | Real head units: Mini/BMW NBT Evo & EntryNav2 protocol gaps, pairing mode, iAP2 over Wi-Fi | Implemented and unit-tested, and adjusted to EntryEVO behaviour in beta.15 to beta.18. No complete session in a car is recorded yet. Legacy MFi-SAP is still unbuilt, if older units need it |
+| 6 | Real head units: Mini/BMW NBT Evo & EntryNav2 protocol gaps, pairing mode, iAP2 over Wi-Fi | Implemented and unit-tested, and adjusted to EntryEVO behaviour in beta.15 to beta.18. Picture and music stream confirmed in a Mini F60 (EntryEVO) with beta.20. Legacy MFi-SAP is still unbuilt, if older units need it |
 
 ## Car audio (`CarAudioController` & `CarAudioBridge`)
 
@@ -116,7 +116,7 @@ Audio uses AirPlay RTP/ChaCha20-Poly1305 encrypted streams negotiated per channe
 
 ## Mini Countryman (F60) and related BMW head units
 
-Implemented from research and adjusted to how an EntryEVO unit behaves. The repository has no record of a complete session in a car yet. Another Android sender works on a 2019 BMW with the same head unit family (NBT Evo), so it is realistic. The phone needs no Apple certificate; the car proves itself.
+Implemented from research and adjusted to how an EntryEVO unit behaves. A Mini F60 with EntryEVO connects, shows the launcher and accepts the music stream (beta.20); the details are in the protocol document. The phone needs no Apple certificate; the car proves itself.
 
 The differences in the protocol are listed in [docs/PROTOCOL.md](docs/PROTOCOL.md#15-bmw-and-mini-differences). How the app handles them:
 

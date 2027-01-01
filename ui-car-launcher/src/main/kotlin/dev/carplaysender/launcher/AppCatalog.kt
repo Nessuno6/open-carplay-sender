@@ -33,9 +33,17 @@ class AppCatalog internal constructor(
     fun musicApp(settings: CarSettings): CarApp? = find(settings.musicApp) ?: musicApps.firstOrNull()
 
     val phoneApp: CarApp? = firstInstalled(PREFERRED_PHONE, defaultPhone)
-    private val pinned = listOfNotNull(
-        phoneApp, firstInstalled(PREFERRED_MESSAGES, defaultMessages), firstInstalled(PREFERRED_BROWSER, defaultBrowser)
-    ).distinct()
+    private val messagesApp: CarApp? = firstInstalled(PREFERRED_MESSAGES, defaultMessages)
+    private val pinned = listOfNotNull(phoneApp, messagesApp, firstInstalled(PREFERRED_BROWSER, defaultBrowser)).distinct()
+
+    /** The app for an address the car asks to show, such as `mobilephone:` from its phone button. */
+    fun appFor(carUrl: String, settings: CarSettings): CarApp? = when (carUrl.substringBefore(':').lowercase()) {
+        "mobilephone", "tel" -> phoneApp
+        "maps" -> mapApp(settings)
+        "music", "nowplaying" -> musicApp(settings)
+        "messages", "sms" -> messagesApp
+        else -> null
+    }
 
     private fun firstInstalled(preferred: List<String>, default: String?) = (preferred + listOfNotNull(default)).firstNotNullOfOrNull(::find)
 
