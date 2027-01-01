@@ -171,8 +171,9 @@ private fun greeting(): String = when (LocalTime.now().hour) {
     else -> "Good evening"
 }
 
+/** @param onScreen whether anybody can see the card; its waves stand still otherwise */
 @Composable
-private fun MusicCard(host: CarLauncherHost, state: CarUiState, fallback: CarApp?, modifier: Modifier) {
+internal fun MusicCard(host: CarLauncherHost, state: CarUiState, fallback: CarApp?, modifier: Modifier, onScreen: Boolean = state.visibleApps.isEmpty()) {
     val now = rememberNowPlaying(state.media)
     val app = if (now != null) AppCatalog.current.collectAsStateWithLifecycle().value?.find(state.media?.packageName) else fallback
     val packageName = if (now != null) state.media?.packageName else fallback?.packageName
@@ -196,7 +197,7 @@ private fun MusicCard(host: CarLauncherHost, state: CarUiState, fallback: CarApp
             if (!now?.artist.isNullOrEmpty()) {
                 Text(now!!.artist, style = OneUi.type.body, color = OneUiGray.G20, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            now?.progress?.let { MediaProgress(it, now.art, moving = now.playing && state.visibleApps.isEmpty()) }
+            now?.progress?.let { MediaProgress(it, now.art, moving = now.playing && onScreen) }
             val controls = state.media?.transportControls.takeIf { now != null }
             Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
                 Control(R.drawable.oui_fallback_skip_previous, "Previous", controls != null) { controls?.skipToPrevious() }
@@ -252,6 +253,13 @@ private fun AppGrid(catalog: AppCatalog?, title: String?, host: CarLauncherHost,
                     Box(Modifier.size(size).clip(OneUiShapes.TileSmall).background(OneUiGray.G95), contentAlignment = Alignment.Center) {
                         Icon(painterResource(R.drawable.oui_tw_ic_ab_setting_mtrl), null, tint = OneUi.colors.onSurface, modifier = Modifier.size(size * 0.6f))
                     }
+                }
+            }
+            // Also here, because the knob cannot reach the taskbar.
+            if (title == null) items(settings.combos.distinct(), key = { it.encode() }) { combo ->
+                val apps = combo.apps(catalog, settings)?.all?.mapNotNull { catalog?.find(it) } ?: return@items
+                GridEntry(apps.joinToString(" + ") { it.label }, onClick = { host.openCombo(combo) }) { size ->
+                    Box(Modifier.size(size).clip(OneUiShapes.TileSmall).background(OneUiGray.G95), contentAlignment = Alignment.Center) { ComboIcon(apps, size * .46f) }
                 }
             }
             items(shown, key = { it.packageName }) { app ->

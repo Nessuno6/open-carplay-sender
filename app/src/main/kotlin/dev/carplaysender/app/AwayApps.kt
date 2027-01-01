@@ -6,7 +6,7 @@ import dev.carplaysender.launcher.SplitApps
 sealed interface CarPlace {
     data object HomeMap : CarPlace
     data object Full : CarPlace
-    data class Half(val split: SplitApps, val fraction: Float) : CarPlace
+    data class Half(val split: SplitApps, val fraction: Float, val side: Float = .5f) : CarPlace
 }
 
 data class PlacedApp(val packageName: String, val taskId: Int, val place: CarPlace)
@@ -15,7 +15,7 @@ data class PlacedApp(val packageName: String, val taskId: Int, val place: CarPla
 sealed interface Return {
     data class HomeMap(val packageName: String) : Return
     data class Full(val packageName: String) : Return
-    data class Split(val split: SplitApps, val fraction: Float) : Return
+    data class Split(val split: SplitApps, val fraction: Float, val side: Float = .5f) : Return
 }
 
 /**
@@ -49,9 +49,9 @@ class AwayApps {
                 CarPlace.HomeMap -> Return.HomeMap(app.packageName)
                 CarPlace.Full -> Return.Full(app.packageName)
                 is CarPlace.Half -> {
-                    val other = place.split.otherThan(app.packageName)
-                    // If the other half was closed meanwhile, do not open it again.
-                    if (other in onCar || other in packages) Return.Split(place.split, place.fraction) else Return.Full(app.packageName)
+                    // Apps that were closed meanwhile are not opened again.
+                    val rest = place.split.all.filter { it == app.packageName || it in onCar || it in packages }
+                    place.split.keep(rest)?.let { Return.Split(it, if (rest[0] == place.split.first) place.fraction else .5f, if (it == place.split) place.side else .5f) } ?: Return.Full(app.packageName)
                 }
             }
             steps.remove(step)
@@ -62,4 +62,6 @@ class AwayApps {
     }
 }
 
-fun SplitApps.otherThan(packageName: String): String = if (packageName == first) second else first
+/** What is left of a split screen with only the apps in [rest], in the same order; null if that is less than two. */
+fun SplitApps.keep(rest: Collection<String>): SplitApps? =
+    all.filter(rest::contains).let { if (it.size < 2) null else SplitApps(it[0], it[1], it.getOrNull(2)) }

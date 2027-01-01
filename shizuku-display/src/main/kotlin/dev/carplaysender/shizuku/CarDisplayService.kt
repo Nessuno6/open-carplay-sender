@@ -10,6 +10,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
 import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.graphics.Rect
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
@@ -54,12 +55,15 @@ class CarDisplayService(private val base: Context) : ICarDisplayService.Stub() {
     private val injectInputEvent = InputManager::class.java.getMethod("injectInputEvent", InputEvent::class.java, Int::class.java)
     private val setDisplayId = InputEvent::class.java.getMethod("setDisplayId", Int::class.java)
     private var display: VirtualDisplay? = null
+    private var overlay: CarOverlay? = null
+    private val assistScreenshot = AssistScreenshot()
     /** Tasks seen on the car display, so that a window the user made a pop-up on the phone is left alone. */
     private val carTasks: MutableSet<Int> = ConcurrentHashMap.newKeySet()
 
     init {
         ServiceLog.i(TAG, "Service started as uid ${Process.myUid()} on API ${Build.VERSION.SDK_INT}")
         watchTasks()
+        assistScreenshot.recover()
     }
 
     @Synchronized
@@ -69,6 +73,7 @@ class CarDisplayService(private val base: Context) : ICarDisplayService.Stub() {
             .apply { isAccessible = true }.newInstance(shell)
         val created = manager.createVirtualDisplay(name, width, height, densityDpi, surface, flags())
         display = created
+        overlay = CarOverlay(created.display.displayId, width, height)
         showKeyboardOn(created.display.displayId)
         created.display.displayId.also { ServiceLog.i(TAG, "Created display $it: ${width}x$height at $densityDpi dpi") }
     }
@@ -100,6 +105,8 @@ class CarDisplayService(private val base: Context) : ICarDisplayService.Stub() {
     private fun release() {
         val current = display ?: return
         val displayId = current.display.displayId
+        overlay?.remove()
+        overlay = null
         val removed = removeDisplayTasks(displayId)
         if (removed > 0) {
             ServiceLog.i(TAG, "Removed $removed task(s) from virtual display $displayId before release")
@@ -202,11 +209,42 @@ class CarDisplayService(private val base: Context) : ICarDisplayService.Stub() {
         tasks(Display.DEFAULT_DISPLAY, visibleOnly = false, limit = MAX_PHONE_TASKS).any { it.taskId == taskId }
     }
 
+    @Synchronized
+    override fun setCorners(displayId: Int, corners: IntArray, radius: Int, color: Int, card: Rect?, frameWidth: Int) {
+        if (find(displayId) != null) overlay?.setCorners(corners, radius, color, card, frameWidth)
+    }
+
+    @Synchronized
+    override fun cover(displayId: Int, area: Rect, panes: Array<Rect>, icons: List<Bitmap>?, cardColor: Int) {
+        if (find(displayId) != null) overlay?.cover(area, panes.toList(), icons, cardColor)
+    }
+
+    @Synchronized
+    override fun uncover(displayId: Int) {
+        if (find(displayId) != null) overlay?.uncoverSoon()
+    }
+
+    @Synchronized
+    override fun glow(displayId: Int, on: Boolean) {
+        if (find(displayId) != null) overlay?.glow(on)
+    }
+
+    override fun arrange(displayId: Int, taskIds: IntArray, bounds: Array<Rect>): Unit = reporting("arrange") {
+        checkNotNull(find(displayId)) { "The car display is gone" }
+        val open = tasks(displayId).associateBy { it.taskId }
+        val changes = taskIds.indices.mapNotNull { i -> open[taskIds[i]]?.let { WindowChange(it, null, bounds[i], toTop = false) } }
+        try {
+            changeWindows(changes, animated = true)
+        } catch (e: NoSuchMethodException) { // one after the other then
+            for (change in changes) resizeTask(change.task.taskId, change.bounds)
+        }
+    }
+
     override fun fillPhone(taskId: Int): Unit = reporting("fillPhone") {
         carTasks -= taskId
         val task = tasks(Display.DEFAULT_DISPLAY, visibleOnly = false, limit = MAX_PHONE_TASKS).firstOrNull { it.taskId == taskId }
         if (task != null && isFreeform(task)) {
-            changeWindow(task, WINDOWING_MODE_UNDEFINED, Rect(), toTop = false) // as the phone's screen has it
+            changeWindows(listOf(WindowChange(task, WINDOWING_MODE_UNDEFINED, Rect(), toTop = false))) // as the phone's screen has it
             ServiceLog.i(TAG, "Made task $taskId full screen on the phone")
         }
     }
@@ -280,8 +318,13 @@ class CarDisplayService(private val base: Context) : ICarDisplayService.Stub() {
         true
     }
 
-    override fun startAssistant(displayId: Int, packageName: String, className: String, bounds: Rect): Boolean = reporting("startAssistant") {
+    override fun startAssistant(displayId: Int, packageName: String, className: String, bounds: Rect, screenshot: Boolean): Boolean = reporting("startAssistant") {
         checkNotNull(find(displayId)) { "The car display is gone" }
+        if (screenshot) startAssistant(displayId, packageName, className, bounds)
+        else assistScreenshot.without { startAssistant(displayId, packageName, className, bounds) }
+    }
+
+    private fun startAssistant(displayId: Int, packageName: String, className: String, bounds: Rect): Boolean {
         val token = Binder.clearCallingIdentity()
         try {
             val already = tasks(Display.DEFAULT_DISPLAY).filter { it.topActivity?.packageName == packageName }.map { it.taskId }
@@ -291,7 +334,7 @@ class CarDisplayService(private val base: Context) : ICarDisplayService.Stub() {
                     Intent(Intent.ACTION_VOICE_COMMAND).setComponent(ComponentName(packageName, className)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                     ActivityOptions.makeBasic().setLaunchDisplayId(Display.DEFAULT_DISPLAY).toBundle()
                 ) >= 0)
-            if (!launched) return@reporting false
+            if (!launched) return false
             val move = Class.forName("android.app.IActivityTaskManager").getMethod("moveRootTaskToDisplay", Int::class.java, Int::class.java)
             repeat(ASSISTANT_CHECKS) {
                 Thread.sleep(ASSISTANT_CHECK_MS)
@@ -305,17 +348,17 @@ class CarDisplayService(private val base: Context) : ICarDisplayService.Stub() {
                 if (onPhone != null) {
                     move.invoke(taskService(), onPhone.taskId, displayId)
                     floatInFront(onPhone, bounds)
-                    return@reporting true
+                    return true
                 }
                 val onCar = findTask(displayId, packageName, null)
                 // The activity started above only hands over to the assistant's real window.
                 if (onCar != null && onCar.component?.className != className) {
                     floatInFront(onCar, bounds)
-                    return@reporting true
+                    return true
                 }
             }
             // VoiceInteractionSession can listen and reply without creating a separate Activity task.
-            systemAssist
+            return systemAssist
         } finally {
             Binder.restoreCallingIdentity(token)
         }
@@ -351,18 +394,26 @@ class CarDisplayService(private val base: Context) : ICarDisplayService.Stub() {
      * their own above full-screen ones, so nothing less brings such a window to the front.
      */
     private fun floatInFront(task: ActivityManager.RunningTaskInfo, bounds: Rect) =
-        changeWindow(task, WINDOWING_MODE_FREEFORM, bounds, toTop = true)
+        changeWindows(listOf(WindowChange(task, WINDOWING_MODE_FREEFORM, bounds, toTop = true)))
 
-    private fun changeWindow(task: ActivityManager.RunningTaskInfo, mode: Int, bounds: Rect, toTop: Boolean) {
+    /** A null [mode] stays as it is. */
+    private class WindowChange(val task: ActivityManager.RunningTaskInfo, val mode: Int?, val bounds: Rect, val toTop: Boolean)
+
+    /** @param animated lets Android's window manager move the pictures too, which it needs for a new place on the same display */
+    private fun changeWindows(changes: List<WindowChange>, animated: Boolean = false) {
         val transaction = Class.forName("android.window.WindowContainerTransaction")
         val token = Class.forName("android.window.WindowContainerToken")
         val change = transaction.getConstructor().newInstance()
-        val window = task.javaClass.getMethod("getToken").invoke(task)
-        transaction.getMethod("setWindowingMode", token, Int::class.java).invoke(change, window, mode)
-        transaction.getMethod("setBounds", token, Rect::class.java).invoke(change, window, bounds)
-        if (toTop) transaction.getMethod("reorder", token, Boolean::class.java).invoke(change, window, true)
+        for (it in changes) {
+            val window = it.task.javaClass.getMethod("getToken").invoke(it.task)
+            if (it.mode != null) transaction.getMethod("setWindowingMode", token, Int::class.java).invoke(change, window, it.mode)
+            transaction.getMethod("setBounds", token, Rect::class.java).invoke(change, window, it.bounds)
+            if (it.toTop) transaction.getMethod("reorder", token, Boolean::class.java).invoke(change, window, true)
+        }
         val organizer = Class.forName("android.window.WindowOrganizer")
-        organizer.getMethod("applyTransaction", transaction).invoke(organizer.getConstructor().newInstance(), change)
+        val instance = organizer.getConstructor().newInstance()
+        if (animated) organizer.getMethod("startNewTransition", Int::class.java, transaction).invoke(instance, TRANSIT_CHANGE, change)
+        else organizer.getMethod("applyTransaction", transaction).invoke(instance, change)
     }
 
     private fun taskService(): Any? = Class.forName("android.app.ActivityTaskManager").getMethod("getService").invoke(null)
@@ -499,6 +550,7 @@ class CarDisplayService(private val base: Context) : ICarDisplayService.Stub() {
         const val TAG = "CarDisplayService"
         const val SHELL_PACKAGE = "com.android.shell"
         const val USER_CURRENT = -2
+        const val TRANSIT_CHANGE = 6
         const val WINDOWING_MODE_UNDEFINED = 0
         const val WINDOWING_MODE_FREEFORM = 5
         const val INJECT_ASYNC = 0

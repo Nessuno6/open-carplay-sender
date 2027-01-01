@@ -73,6 +73,20 @@ class AwayAppsTest {
     }
 
     @Test
+    fun `one of three apps returns next to the others`() {
+        val three = SplitApps("maps", "music", "chat")
+        val place = CarPlace.Half(three, .7f, side = .4f)
+        val all = listOf(PlacedApp("maps", 1, place), PlacedApp("music", 2, place), PlacedApp("chat", 3, place))
+        apps.seen(all)
+        update(mapOf(1 to "maps", 3 to "chat"), 2)
+        assertEquals(listOf(Return.Split(three, .7f, side = .4f)), apps.takeBack(setOf("maps", "chat")))
+
+        apps.seen(all)
+        update(mapOf(3 to "chat"), 2)
+        assertEquals("maps was closed", listOf(Return.Split(SplitApps("music", "chat"), .5f)), apps.takeBack(setOf("chat")))
+    }
+
+    @Test
     fun `the app that left last ends up on top`() {
         apps.seen(listOf(PlacedApp("maps", 1, CarPlace.HomeMap)))
         update(emptyMap(), 1)

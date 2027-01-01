@@ -46,6 +46,20 @@ internal fun CarSettingsPage(host: CarLauncherHost, catalog: AppCatalog?) {
                     ) { preferences.update { it.copy(taskbar = !it.taskbar) } }
                 }
             }
+            item(key = "assistant") {
+                Column(Modifier.clip(OneUiShapes.Card).background(CarColors.Card)) {
+                    OneUiListRow(
+                        "Assistant",
+                        summary = if (settings.assistantOverApps) "Floats over your apps. It does not see your phone's screen when opened here" else "Opens in a card and sees your phone's screen",
+                        showDivider = false
+                    ) { preferences.update { it.copy(assistantOverApps = !it.assistantOverApps) } }
+                }
+            }
+            item(key = "combos") {
+                Column(Modifier.clip(OneUiShapes.Card).background(CarColors.Card)) {
+                    OneUiListRow("App combinations", summary = "Choose which apps open together in the phone app, under Settings", showDivider = false)
+                }
+            }
             item(key = "apps-title") {
                 Text("Apps shown on the car screen", style = OneUi.type.sectionLabel, color = OneUi.colors.onSurfaceVariant, modifier = Modifier.padding(start = 14.dp, top = 6.dp))
             }

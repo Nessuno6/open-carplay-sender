@@ -4,7 +4,6 @@ import android.os.Bundle
 import android.view.MotionEvent
 import android.view.ViewConfiguration
 import android.view.WindowManager
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -42,12 +41,12 @@ import kotlin.math.hypot
 
 /**
  * The handle between two apps. Its window normally covers just the gap between them.
- * - Dragging expands the window over both apps so the preview follows the finger smoothly, then
- *   resizes (or closes) the apps on release.
+ * - Dragging shows cards at the new sizes, then resizes (or closes) the apps on release.
  * - Tapping opens a floating One UI action pill over the handle to swap the two apps.
  */
-class SplitHandleActivity : CarActivity() {
-    private var dragged by mutableStateOf<Float?>(null)
+open class SplitHandleActivity : CarActivity() {
+    /** The handle between the second and the third app. */
+    protected open val side = false
     private var menuOpen by mutableStateOf(false)
     private var touchActive = false
     private var dragging = false
@@ -64,12 +63,12 @@ class SplitHandleActivity : CarActivity() {
 
     override fun onPause() {
         super.onPause()
-        val wasExpanded = dragged != null || menuOpen
-        dragged = null
+        val host = CarLauncher.host.value
+        if (menuOpen) host?.expandHandle(false, side)
+        if (dragging) host?.previewSplit(null, side)
         menuOpen = false
         touchActive = false
         dragging = false
-        if (wasExpanded) CarLauncher.host.value?.dragSplit(false)
     }
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
@@ -88,28 +87,23 @@ class SplitHandleActivity : CarActivity() {
                 if (!touchActive) return true
                 if (!dragging && hypot(event.rawX - downX, event.rawY - downY) >= touchSlop) {
                     dragging = true
-                    dragged = host.splitFractionAt(event.rawX, event.rawY)
-                    host.dragSplit(true)
-                } else if (dragging) {
-                    dragged = host.splitFractionAt(event.rawX, event.rawY)
                 }
+                if (dragging) host.previewSplit(host.splitFractionAt(event.rawX, event.rawY, side), side)
             }
             MotionEvent.ACTION_UP -> {
                 if (dragging) {
                     dragging = false
-                    dragged = null
-                    host.resizeSplit(host.splitFractionAt(event.rawX, event.rawY))
+                    host.resizeSplit(host.splitFractionAt(event.rawX, event.rawY, side), side)
                 } else if (touchActive) {
                     menuOpen = true
-                    host.dragSplit(true)
+                    host.expandHandle(true, side)
                 }
                 touchActive = false
             }
             MotionEvent.ACTION_CANCEL -> {
                 if (dragging) {
                     dragging = false
-                    dragged = null
-                    host.dragSplit(false)
+                    host.previewSplit(null, side)
                 }
                 touchActive = false
             }
@@ -120,15 +114,16 @@ class SplitHandleActivity : CarActivity() {
     @Composable
     override fun Content(host: CarLauncherHost, catalog: AppCatalog?) {
         val state by host.state.collectAsStateWithLifecycle()
-        LaunchedEffect(state.split) { if (state.split == null) finishAndRemoveTask() }
+        val needed = if (side) state.split?.third != null else state.split != null
+        LaunchedEffect(needed) { if (!needed) finishAndRemoveTask() }
         BoxWithConstraints(Modifier.fillMaxSize()) {
-            val stacked = state.stacked
-            val fraction = dragged
+            // The apps next to this handle lie one above the other.
+            val stacked = state.stacked != side
             // The window takes a moment to grow, until then it only shows the gap.
             val grown = if (stacked) maxHeight > GAP * 2 else maxWidth > GAP * 2
+            val start = ((if (stacked) maxHeight else maxWidth) - GAP) * if (side) state.sideFraction else state.splitFraction
             when {
                 menuOpen && grown -> {
-                    val start = ((if (stacked) maxHeight else maxWidth) - GAP) * state.splitFraction
                     // Invisible dismiss backdrop covering both live split apps.
                     // Tiny non-zero alpha guarantees touch interception across the entire overlay.
                     Box(
@@ -140,7 +135,7 @@ class SplitHandleActivity : CarActivity() {
                                 indication = null
                             ) {
                                 menuOpen = false
-                                host.dragSplit(false)
+                                host.expandHandle(false, side)
                             }
                     )
                     Bar(
@@ -164,27 +159,16 @@ class SplitHandleActivity : CarActivity() {
                         Modifier.offset(x = pillX, y = pillY).size(pillW, pillH),
                         onSwap = {
                             menuOpen = false
-                            host.swapSplit()
+                            host.swapSplit(side)
                         }
                     )
                 }
-                fraction != null && grown -> {
-                    val split = state.split
-                    val start = ((if (stacked) maxHeight else maxWidth) - GAP) * fraction
-                    val first = if (stacked) Modifier.fillMaxWidth().height(start) else Modifier.fillMaxHeight().width(start)
-                    val rest = (if (stacked) maxHeight else maxWidth) - GAP - start
-                    Cover(catalog?.find(split?.first), first)
-                    Cover(
-                        catalog?.find(split?.second),
-                        if (stacked) Modifier.offset(y = start + GAP).fillMaxWidth().height(rest)
-                        else Modifier.offset(x = start + GAP).fillMaxHeight().width(rest)
-                    )
-                    Bar(
-                        stacked,
-                        if (stacked) Modifier.offset(y = start).fillMaxWidth().height(GAP)
-                        else Modifier.offset(x = start).fillMaxHeight().width(GAP)
-                    )
-                }
+                // Still large for a moment after the pill closed; the apps must stay visible.
+                grown -> Bar(
+                    stacked,
+                    if (stacked) Modifier.offset(y = start).fillMaxWidth().height(GAP)
+                    else Modifier.offset(x = start).fillMaxHeight().width(GAP)
+                )
                 else -> Bar(stacked, Modifier.fillMaxSize())
             }
         }
@@ -194,6 +178,10 @@ class SplitHandleActivity : CarActivity() {
         /** Wide enough to grab in a moving car. */
         val GAP = 24.dp
     }
+}
+
+class SideHandleActivity : SplitHandleActivity() {
+    override val side = true
 }
 
 @Composable
@@ -220,13 +208,5 @@ private fun SwapPill(modifier: Modifier, onSwap: () -> Unit) {
 private fun Bar(stacked: Boolean, modifier: Modifier) {
     Box(modifier.background(CarColors.Page), contentAlignment = Alignment.Center) {
         Box(Modifier.size(if (stacked) 56.dp else 5.dp, if (stacked) 5.dp else 56.dp).clip(OneUiShapes.Capsule).background(OneUi.colors.onSurface))
-    }
-}
-
-/** Hides an app that still has its old size. */
-@Composable
-private fun Cover(app: CarApp?, modifier: Modifier) {
-    Box(modifier.clip(OneUiShapes.Card).background(CarColors.Card), contentAlignment = Alignment.Center) {
-        if (app != null) Image(app.icon, app.label, Modifier.size(72.dp))
     }
 }

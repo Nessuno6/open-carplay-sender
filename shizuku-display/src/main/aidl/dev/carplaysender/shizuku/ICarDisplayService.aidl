@@ -2,6 +2,7 @@ package dev.carplaysender.shizuku;
 
 import dev.carplaysender.shizuku.CarWindow;
 import dev.carplaysender.shizuku.ICarLogSink;
+import android.graphics.Bitmap;
 import android.graphics.Rect;
 import android.media.session.MediaSession;
 import android.os.ParcelFileDescriptor;
@@ -50,8 +51,10 @@ interface ICarDisplayService {
     /**
      * Starts the phone's assistant listening. It picks a display itself, so if it opens on the
      * phone it is moved to the car display. Returns once it is there; false if it never appeared.
+     * Assistants use a screenshot of the phone as their background, which looks wrong on the car.
+     * Without it they are see-through; Android's setting for it is turned off for that moment.
      */
-    boolean startAssistant(int displayId, String packageName, String className, in Rect bounds) = 11;
+    boolean startAssistant(int displayId, String packageName, String className, in Rect bounds, boolean screenshot) = 11;
 
     /** The media session that is playing, else the most recent one, else null. */
     @nullable MediaSession.Token mediaSession() = 9;
@@ -92,4 +95,24 @@ interface ICarDisplayService {
      * mode otherwise and would be a pop-up there. Normally done already when it arrives.
      */
     void fillPhone(int taskId) = 20;
+
+    /**
+     * Paints round corners over the apps. Three numbers for each corner: x, y and which one,
+     * clockwise from the top left. A window at [card] that floats over others gets a frame around
+     * it, frameWidth wide, because painted corners would show on what is below. Replaces what was
+     * there before.
+     */
+    void setCorners(int displayId, in int[] corners, int radius, int color, in @nullable Rect card, int frameWidth) = 21;
+
+    /** Covers the apps in [area] with a card for each pane while they are resized. Null icons keep the ones of before. */
+    void cover(int displayId, in Rect area, in Rect[] panes, in @nullable List<Bitmap> icons, int cardColor) = 22;
+
+    /** Fades the cards out after the apps had a moment to redraw. */
+    void uncover(int displayId) = 23;
+
+    /** Gives several windows new bounds in one step. Windows that are gone are left out. */
+    void arrange(int displayId, in int[] taskIds, in Rect[] bounds) = 24;
+
+    /** A coloured light around the edge of the display, while the assistant is there. */
+    void glow(int displayId, boolean on) = 25;
 }

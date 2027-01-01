@@ -84,6 +84,7 @@ class AppCatalog internal constructor(
                         null
                     }
                 }
+                .plus(CarApp("Favourites", FAVOURITES_APP, FavouritesActivity::class.java.name, favouritesIcon(ICON_PX)))
                 .sortedBy { it.label.lowercase() }
             val maps = packages.queryIntentActivities(Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=home")), PackageManager.MATCH_ALL)
             val music = packages.queryIntentServices(Intent("android.media.browse.MediaBrowserService"), 0)

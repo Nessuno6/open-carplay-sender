@@ -19,7 +19,11 @@ data class CarSettings(
     val groupMessages: Boolean = true,
     /** Show the first line of a message, which passengers can read too. */
     val messagePreview: Boolean = false,
-    val replies: List<String> = CarPreferences.DEFAULT_REPLIES
+    val replies: List<String> = CarPreferences.DEFAULT_REPLIES,
+    /** Apps to open together, offered in the taskbar and among all apps. */
+    val combos: List<Combo> = Combo.DEFAULTS,
+    /** The assistant floats over the apps and does not see the phone's screen; otherwise it opens in a card. */
+    val assistantOverApps: Boolean = true
 )
 
 /** The launcher's settings; one instance per process so every window sees changes at once. */
@@ -34,7 +38,9 @@ class CarPreferences private constructor(private val prefs: SharedPreferences) {
             messages = prefs.getBoolean("messages", false),
             groupMessages = prefs.getBoolean("group_messages", true),
             messagePreview = prefs.getBoolean("message_preview", false),
-            replies = prefs.getString("replies", null)?.lines()?.filter { it.isNotEmpty() } ?: DEFAULT_REPLIES
+            replies = prefs.getString("replies", null)?.lines()?.filter { it.isNotEmpty() } ?: DEFAULT_REPLIES,
+            combos = prefs.getString("combos", null)?.lines()?.mapNotNull(Combo::decode) ?: Combo.DEFAULTS,
+            assistantOverApps = prefs.getBoolean("assistant_over_apps", true)
         )
     )
     val settings: StateFlow<CarSettings> = _settings.asStateFlow()
@@ -45,7 +51,8 @@ class CarPreferences private constructor(private val prefs: SharedPreferences) {
         prefs.edit().putString("map", next.mapApp).putString("music", next.musicApp)
             .putStringSet("hidden", next.hiddenApps).putInt("dpi", next.baseDpi).putBoolean("taskbar", next.taskbar)
             .putBoolean("messages", next.messages).putBoolean("group_messages", next.groupMessages)
-            .putBoolean("message_preview", next.messagePreview).putString("replies", next.replies.joinToString("\n")).apply()
+            .putBoolean("message_preview", next.messagePreview).putString("replies", next.replies.joinToString("\n"))
+            .putString("combos", next.combos.joinToString("\n") { it.encode() }).putBoolean("assistant_over_apps", next.assistantOverApps).apply()
     }
 
     companion object {

@@ -17,8 +17,13 @@ enum class CarPage { HOME, APPS, SETTINGS, PICK_FOR_SPLIT, ON_PHONE }
 
 enum class Place(val query: String) { HOME("home"), WORK("work") }
 
-/** Packages of the two apps on screen; [first] is on the left, or on top on a tall screen. */
-data class SplitApps(val first: String, val second: String)
+/**
+ * Packages of the apps on screen; [first] is on the left, or on top on a tall screen. With a [third]
+ * app, it and [second] share the other side, one above the other (next to each other on a tall screen).
+ */
+data class SplitApps(val first: String, val second: String, val third: String? = null) {
+    val all: List<String> get() = listOfNotNull(first, second, third)
+}
 
 data class CarUiState(
     val page: CarPage = CarPage.HOME,
@@ -29,6 +34,8 @@ data class CarUiState(
     val split: SplitApps? = null,
     /** Share of the content area given to [SplitApps.first] while split screen is active. */
     val splitFraction: Float = 0.5f,
+    /** With three apps, the second one's part of what it shares with the third. */
+    val sideFraction: Float = 0.5f,
     /** Two apps go above each other instead of side by side. */
     val stacked: Boolean = false,
     /** True while the real map app is placed live beside the home cards on [CarPage.HOME]. */
@@ -50,14 +57,22 @@ interface CarLauncherHost {
     fun open(packageName: String)
     /** Puts [packageName] next to the app that is open now. */
     fun openBeside(packageName: String)
+    /** Opens the apps of a combination together. */
+    fun openCombo(combo: Combo)
     fun endSplit()
+    /*
+     * Three apps have two handles. For those below, side means the one between the second and the third.
+     */
+
     /** Swaps the two split apps' sides while keeping each app's share of the screen. */
-    fun swapSplit()
-    /** Lets the handle's window cover both apps while dragged or showing its action pill. */
-    fun dragSplit(active: Boolean)
+    fun swapSplit(side: Boolean)
+    /** Lets the handle's window cover both apps while it shows its action pill. */
+    fun expandHandle(active: Boolean, side: Boolean)
+    /** Shows how the apps would be divided while the handle is dragged; null if the user gave up. */
+    fun previewSplit(fraction: Float?, side: Boolean)
     /** The share of the first app if the handle were at this point of the display. */
-    fun splitFractionAt(x: Float, y: Float): Float
-    fun resizeSplit(fraction: Float)
+    fun splitFractionAt(x: Float, y: Float, side: Boolean): Float
+    fun resizeSplit(fraction: Float, side: Boolean)
     fun talkToAssistant()
     /** The Back key, for whatever is open. */
     fun back()

@@ -389,6 +389,10 @@ fun SenderScreen(
             OneUiSectionLabel("Messages")
             MessagesCard()
         }
+        item(key = "settings-combos") {
+            OneUiSectionLabel("App combinations")
+            CombosCard()
+        }
         item(key = "settings-preview") {
             OneUiSectionLabel("Preview")
             OneUiCardGroup { AppDisplayRow(onAppDisplay, showDivider = false) }

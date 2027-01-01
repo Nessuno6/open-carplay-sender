@@ -1,6 +1,7 @@
 package dev.carplaysender.shizuku
 
 import android.content.ComponentName
+import android.graphics.Bitmap
 import android.graphics.Rect
 import android.media.session.MediaSession
 import android.os.RemoteException
@@ -101,6 +102,21 @@ class ShizukuDisplaySource(
     /** Whether a window that was on the car display is on the phone's own screen now. */
     suspend fun isOnPhone(taskId: Int): Boolean = withContext(Dispatchers.IO) { service.isOnPhone(taskId) }
 
+    suspend fun setCorners(corners: IntArray, radius: Int, color: Int, card: Rect?, frameWidth: Int) =
+        withContext(Dispatchers.IO) { service.setCorners(displayId, corners, radius, color, card, frameWidth) }
+
+    /** Covers the apps in [area] with a card for each of [panes] until [uncover]. Null [icons] keep the ones of before. */
+    suspend fun cover(area: Rect, panes: List<Rect>, icons: List<Bitmap>?, cardColor: Int) =
+        withContext(Dispatchers.IO) { service.cover(displayId, area, panes.toTypedArray(), icons, cardColor) }
+
+    suspend fun glow(on: Boolean) = withContext(Dispatchers.IO) { service.glow(displayId, on) }
+
+    suspend fun uncover() = withContext(Dispatchers.IO) { service.uncover(displayId) }
+
+    /** Moves and resizes several windows in one step. */
+    suspend fun arrange(windows: Map<CarWindow, Rect>) =
+        withContext(Dispatchers.IO) { service.arrange(displayId, windows.keys.map { it.taskId }.toIntArray(), windows.values.toTypedArray()) }
+
     suspend fun fillPhone(taskId: Int) = withContext(Dispatchers.IO) { service.fillPhone(taskId) }
 
     suspend fun focus(window: CarWindow): Boolean = withContext(Dispatchers.IO) { service.focus(displayId, window.taskId) }
@@ -113,8 +129,8 @@ class ShizukuDisplaySource(
     suspend fun raiseAndResize(window: CarWindow, bounds: Rect): Boolean =
         withContext(Dispatchers.IO) { service.raiseAndResize(displayId, window.taskId, bounds) }
 
-    suspend fun startAssistant(activity: ComponentName, bounds: Rect): Boolean =
-        withContext(Dispatchers.IO) { service.startAssistant(displayId, activity.packageName, activity.className, bounds) }
+    suspend fun startAssistant(activity: ComponentName, bounds: Rect, screenshot: Boolean): Boolean =
+        withContext(Dispatchers.IO) { service.startAssistant(displayId, activity.packageName, activity.className, bounds, screenshot) }
 
     suspend fun mediaSession(): MediaSession.Token? = withContext(Dispatchers.IO) { service.mediaSession() }
 

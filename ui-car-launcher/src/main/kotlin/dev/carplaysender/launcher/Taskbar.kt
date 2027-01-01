@@ -52,16 +52,23 @@ class TaskbarActivity : CarActivity() {
 @Composable
 internal fun Taskbar(host: CarLauncherHost, catalog: AppCatalog?) {
     val settings by CarPreferences.get(LocalContext.current).settings.collectAsStateWithLifecycle()
+    val state by host.state.collectAsStateWithLifecycle()
     BoxWithConstraints(Modifier.fillMaxSize().background(CarColors.Taskbar).padding(horizontal = 12.dp)) {
         // In the middle like DeX, unless the navigation keys would be in the way.
-        val pinned = catalog?.pinnedApps(settings).orEmpty().take(((maxWidth - KeyWidth * 4) / KeyWidth).toInt().coerceAtLeast(0))
-        val centred = maxWidth / 2 >= KeyWidth * (pinned.size + 1) / 2 + KeyWidth * 3
+        val room = ((maxWidth - KeyWidth * 4) / KeyWidth).toInt().coerceAtLeast(0)
+        val combos = settings.combos.mapNotNull { combo -> combo.apps(catalog, settings)?.let { combo to it } }.take(room)
+        val pinned = catalog?.pinnedApps(settings).orEmpty().take(room - combos.size)
+        val centred = maxWidth / 2 >= KeyWidth * (pinned.size + combos.size + 1) / 2 + KeyWidth * 3
         Row(Modifier.align(if (centred) Alignment.Center else Alignment.CenterStart), verticalAlignment = Alignment.CenterVertically) {
             Key("All apps", { host.show(CarPage.APPS) }) {
                 Icon(painterResource(R.drawable.oui_fallback_apps), null, tint = OneUi.colors.onSurface, modifier = Modifier.size(26.dp))
             }
             for (app in pinned) {
                 Key(app.label, { host.open(app.packageName) }) { Image(app.icon, null, Modifier.size(32.dp)) }
+            }
+            for ((combo, split) in combos) {
+                val apps = split.all.mapNotNull { catalog?.find(it) }
+                Key(apps.joinToString(" and ") { it.label }, { host.openCombo(combo) }, selected = state.split == split.withPlayer(catalog)) { ComboIcon(apps, 26.dp) }
             }
         }
         Row(Modifier.align(Alignment.CenterEnd), verticalAlignment = Alignment.CenterVertically) {
@@ -73,10 +80,11 @@ internal fun Taskbar(host: CarLauncherHost, catalog: AppCatalog?) {
 }
 
 @Composable
-private fun Key(label: String, onClick: () -> Unit, content: @Composable BoxScope.() -> Unit) {
+private fun Key(label: String, onClick: () -> Unit, selected: Boolean = false, content: @Composable BoxScope.() -> Unit) {
     Box(
         Modifier.size(width = KeyWidth, height = CarDimens.Taskbar).semantics { contentDescription = label }
-            .recoilClickable(RecoilKind.Button, CircleShape, onClick = onClick),
+            .recoilClickable(RecoilKind.Button, CircleShape, onClick = onClick)
+            .padding(vertical = 4.dp).background(if (selected) OneUi.colors.selectedCapsule else Color.Transparent, CircleShape),
         contentAlignment = Alignment.Center, content = content
     )
 }

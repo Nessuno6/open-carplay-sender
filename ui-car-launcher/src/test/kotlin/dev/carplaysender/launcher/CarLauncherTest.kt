@@ -96,11 +96,23 @@ class CarLauncherTest {
     }
 
     @Test
-    fun `a message fits into the content on every screen`() {
+    fun `a message and the assistant fit into the content on every screen`() {
         for ((width, height, dpi) in listOf(Triple(1280, 720, 200), Triple(1180, 480, 133), Triple(800, 480, 133), Triple(720, 1280, 200))) {
             val layout = CarLauncher.layout(width, height, dpi)
             assertTrue(layout.content.contains(layout.messageAlert()))
+            assertTrue(layout.content.contains(layout.assistant()))
         }
+    }
+
+    @Test
+    fun `all corners of visible apps are rounded, but none that another window covers`() {
+        fun corners(vararg windows: Pair<Rect, Boolean>) = roundCorners(windows.toList(), 10).toList().chunked(3)
+        val app = Rect(100, 0, 500, 300)
+        assertEquals(listOf(listOf(100, 0, 0), listOf(500, 0, 1), listOf(500, 300, 2), listOf(100, 300, 3)), corners(app to true))
+        assertEquals("next to each other", 8, corners(app to true, Rect(500, 0, 900, 300) to true).size)
+        assertEquals("one behind the other", 4, corners(app to true, app to true).size)
+        assertEquals("a message over the top right", listOf(0, 2, 3), corners(Rect(400, 0, 600, 50) to false, app to true).map { it[2] })
+        assertEquals("the launcher's own windows", emptyList<Any>(), corners(app to false))
     }
 
     @Test

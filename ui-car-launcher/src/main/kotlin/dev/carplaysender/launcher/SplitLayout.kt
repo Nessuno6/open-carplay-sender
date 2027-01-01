@@ -4,8 +4,11 @@ import android.graphics.Rect
 import androidx.compose.ui.unit.Dp
 import kotlin.math.roundToInt
 
-/** Where two apps and the handle between them go. Side by side, or stacked on a tall screen. */
-data class SplitLayout(val first: Rect, val handle: Rect, val second: Rect)
+/** Where the apps and the handle between them go. Side by side, or stacked on a tall screen. [third] and the [sideHandle] before it are null for two apps. */
+data class SplitLayout(val first: Rect, val handle: Rect, val second: Rect, val sideHandle: Rect? = null, val third: Rect? = null)
+
+/** Windows of a split screen that lacks some apps, and the [free] place for a note about those. */
+data class PartialSplit(val windows: Map<String, Rect>, val free: Rect)
 
 /**
  * Home page with a live map: its card on the left, brief and music [widgets] on the right.
@@ -50,6 +53,15 @@ fun CarLayout.messageAlert(): Rect {
     return Rect(left, top, left + width, minOf(top + px(140), content.bottom))
 }
 
+/** Where the assistant goes: a card at the bottom right that leaves the map and music visible, with room for an answer. */
+fun CarLayout.assistant(): Rect {
+    fun px(dp: Int) = dp * densityDpi / 160
+    val margin = px(CarDimens.AssistantFrame.value.toInt())
+    val width = minOf(content.width() - margin * 2, px(440))
+    val height = minOf(content.height() - margin * 2, px(320))
+    return Rect(content.right - margin - width, content.bottom - margin - height, content.right - margin, content.bottom - margin)
+}
+
 /** Divides the content area so that the first app gets [fraction] of it. */
 fun CarLayout.split(fraction: Float, handleSize: Int): SplitLayout {
     val length = if (stacked) content.height() else content.width()
@@ -71,13 +83,81 @@ fun CarLayout.split(fraction: Float, handleSize: Int): SplitLayout {
     }
 }
 
+/** As above, with the second part divided in two if there are three apps; the second app gets [side] of it. */
+fun CarLayout.split(apps: SplitApps, fraction: Float, handleSize: Int, side: Float = .5f): SplitLayout {
+    val parts = split(fraction, handleSize)
+    if (apps.third == null) return parts
+    val both = parts.second
+    return if (stacked) {
+        val x = both.left + ((both.width() - handleSize) * side).toInt()
+        parts.copy(
+            second = Rect(both.left, both.top, x, both.bottom), sideHandle = Rect(x, both.top, x + handleSize, both.bottom),
+            third = Rect(x + handleSize, both.top, both.right, both.bottom)
+        )
+    } else {
+        val y = both.top + ((both.height() - handleSize) * side).toInt()
+        parts.copy(
+            second = Rect(both.left, both.top, both.right, y), sideHandle = Rect(both.left, y, both.right, y + handleSize),
+            third = Rect(both.left, y + handleSize, both.right, both.bottom)
+        )
+    }
+}
+
+fun SplitLayout.of(apps: SplitApps, app: String): Rect? = when (app) {
+    apps.first -> first
+    apps.second -> second
+    apps.third -> third
+    else -> null
+}
+
+/**
+ * Where the apps in [present] go while others of [apps] are missing. They stay where they are if
+ * possible; there are no handles, so their places go to one of the sides.
+ */
+fun CarLayout.partialSplit(apps: SplitApps, fraction: Float, handleSize: Int, present: Set<String>, side: Float = .5f): PartialSplit {
+    val parts = split(apps, fraction, handleSize, side)
+    val both = split(fraction, handleSize).second
+    fun Rect.withHandle() = Rect(this).apply { union(parts.handle) }
+    fun Rect.withSideHandle() = Rect(this).apply { parts.sideHandle?.let(::union) }
+    val others = listOfNotNull(apps.second, apps.third).filter { it in present }
+    return when {
+        apps.first !in present && others.isEmpty() -> PartialSplit(emptyMap(), content)
+        apps.first !in present ->
+            PartialSplit(if (others.size == 1) mapOf(others[0] to both) else mapOf(others[0] to parts.second.withSideHandle(), others[1] to parts.third!!), parts.first.withHandle())
+        others.isEmpty() -> PartialSplit(mapOf(apps.first to parts.first), both.withHandle())
+        else -> PartialSplit(
+            mapOf(apps.first to parts.first.withHandle(), others[0] to parts.of(apps, others[0])!!),
+            (if (others[0] == apps.second) parts.third ?: both else parts.second).withSideHandle()
+        )
+    }
+}
+
+/**
+ * The corners to round of [windows], topmost first; those marked false only hide what is below them.
+ * Three numbers for each: x, y and which corner, clockwise from the top left.
+ */
+fun roundCorners(windows: List<Pair<Rect, Boolean>>, radius: Int): IntArray = buildList {
+    windows.forEachIndexed { i, (window, round) ->
+        if (!round) return@forEachIndexed
+        val points = listOf(window.left to window.top, window.right to window.top, window.right to window.bottom, window.left to window.bottom)
+        points.forEachIndexed { which, (x, y) ->
+            val left = if (x == window.left) x else x - radius
+            val top = if (y == window.top) y else y - radius
+            val covered = windows.take(i).any { Rect.intersects(it.first, Rect(left, top, left + radius, top + radius)) }
+            if (!covered) addAll(listOf(x, y, which))
+        }
+    }
+}.toIntArray()
+
 /** Dragging close to an edge closes that app, like Samsung's split screen; the middle is easy to hit. */
-fun splitChoice(fraction: Float): SplitChoice = when {
+fun splitChoice(fraction: Float, smallest: Float = SMALLEST): SplitChoice = when {
     fraction < CLOSE_AT -> SplitChoice.OnlySecond
     fraction > 1 - CLOSE_AT -> SplitChoice.OnlyFirst
     fraction in 0.46f..0.54f -> SplitChoice.Resize(0.5f)
-    else -> SplitChoice.Resize(fraction.coerceIn(SMALLEST, 1 - SMALLEST))
+    else -> SplitChoice.Resize(fraction.coerceIn(smallest, 1 - smallest))
 }
 
 private const val CLOSE_AT = 0.14f
 private const val SMALLEST = 0.25f
+/** For the two small ones of three apps, which have less to share. */
+const val SMALLEST_SIDE = 0.35f
