@@ -1,12 +1,18 @@
 package dev.carplaysender.launcher
 
 import android.graphics.Rect
+import androidx.compose.ui.unit.Dp
+import kotlin.math.roundToInt
 
 /** Where two apps and the handle between them go. Side by side, or stacked on a tall screen. */
 data class SplitLayout(val first: Rect, val handle: Rect, val second: Rect)
 
-/** Non-overlapping home layout: live map app on the left, Brief + Music widgets on the right. */
-data class HomeMapLayout(val map: Rect, val widgets: Rect)
+/**
+ * Home page with a live map: its card on the left, brief and music [widgets] on the right.
+ * The card consists of three windows, [top], [map] and [bar]; see MapFrame.kt. The outer two also
+ * cover the margin above and below the card, which would be black without a window.
+ */
+data class HomeMapLayout(val card: Rect, val top: Rect, val map: Rect, val bar: Rect, val widgets: Rect)
 
 /** What letting go of the handle means. */
 sealed interface SplitChoice {
@@ -17,17 +23,21 @@ sealed interface SplitChoice {
 
 val CarLayout.stacked: Boolean get() = content.height() > content.width()
 
-/**
- * Splits [content] into the live map pane (57%) and the home widgets pane (43%) on landscape
- * screens. Returns null on tall/portrait displays where the fallback card layout is used.
- */
+/** Divides [content] for the home page. Null on tall screens, where a card with shortcuts replaces the live map. */
 fun CarLayout.homeMapSplit(): HomeMapLayout? {
     if (stacked) return null
-    val mapWidth = (content.width() * 57 / 100)
-    val splitX = content.left + mapWidth
+    fun px(size: Dp) = (size.value * densityDpi / 160).roundToInt()
+    val margin = px(CarDimens.Margin)
+    val width = (content.width() - margin * 2) * 61 / 100
+    val card = Rect(content.left, content.top + margin, content.left + width, content.bottom - margin)
+    val mapTop = card.top + px(CarDimens.MapTop)
+    val mapBottom = card.bottom - px(CarDimens.MapBar)
     return HomeMapLayout(
-        map = Rect(content.left, content.top, splitX, content.bottom),
-        widgets = Rect(splitX, content.top, content.right, content.bottom)
+        card = card,
+        top = Rect(card.left, content.top, card.right, mapTop),
+        map = Rect(card.left, mapTop, card.right, mapBottom),
+        bar = Rect(card.left, mapBottom, card.right, content.bottom),
+        widgets = Rect(card.right, content.top, content.right, content.bottom)
     )
 }
 

@@ -5,6 +5,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -17,7 +18,6 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -33,6 +33,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -89,39 +91,31 @@ internal fun PageHeader(title: String, onBack: () -> Unit) {
 private fun Cards(host: CarLauncherHost, state: CarUiState, catalog: AppCatalog?) {
     val settings by CarPreferences.get(LocalContext.current).settings.collectAsStateWithLifecycle()
     val mapApp = catalog?.mapApp(settings)
+    val musicApp = catalog?.musicApp(settings)
+    val gap = CarDimens.Margin
     if (state.homeMapEmbedded) {
-        // The live map app owns the left 57% window; this window shows the right-side widgets
-        // without overlapping the map, so tapping music or shortcuts never covers the map.
-        Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            BriefCard(Modifier.weight(0.9f).fillMaxWidth())
-            if (mapApp != null) {
-                Row(
-                    Modifier.fillMaxWidth().clip(OneUiShapes.Card).background(CarColors.Card).padding(4.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Shortcut(R.drawable.oui_fallback_home, "Home", Modifier.weight(1f)) { host.navigateTo(Place.HOME) }
-                    Shortcut(R.drawable.oui_fallback_work, "Work", Modifier.weight(1f)) { host.navigateTo(Place.WORK) }
-                }
-            }
-            MusicCard(host, state, catalog?.musicApp(settings), Modifier.weight(2.0f).fillMaxWidth())
+        // The map's card lies left of this window; see CarLayout.homeMapSplit.
+        Column(Modifier.fillMaxSize().padding(gap), verticalArrangement = Arrangement.spacedBy(gap)) {
+            BriefCard(Modifier.weight(1f).fillMaxWidth())
+            if (!state.homeMapFramed && mapApp != null) PlaceShortcuts(host)
+            MusicCard(host, state, musicApp, Modifier.weight(2.15f).fillMaxWidth())
         }
         return
     }
-    BoxWithConstraints(Modifier.fillMaxSize().padding(20.dp)) {
+    BoxWithConstraints(Modifier.fillMaxSize().padding(top = gap, end = gap, bottom = gap)) {
         if (maxWidth > maxHeight) {
-            Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-                MapCard(host, mapApp, loading = catalog == null, Modifier.weight(1.55f).fillMaxHeight())
-                Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(20.dp)) {
+            Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(gap)) {
+                MapCard(host, mapApp, loading = catalog == null, Modifier.weight(.61f).fillMaxHeight())
+                Column(Modifier.weight(.39f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(gap)) {
                     BriefCard(Modifier.weight(1f).fillMaxWidth())
-                    MusicCard(host, state, catalog?.musicApp(settings), Modifier.weight(2.1f).fillMaxWidth())
+                    MusicCard(host, state, musicApp, Modifier.weight(2.15f).fillMaxWidth())
                 }
             }
         } else {
-            Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(20.dp)) {
+            Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(gap)) {
                 MapCard(host, mapApp, loading = catalog == null, Modifier.weight(1.4f).fillMaxWidth())
-                BriefCard(Modifier.weight(.6f).fillMaxWidth())
-                MusicCard(host, state, catalog?.musicApp(settings), Modifier.weight(1.2f).fillMaxWidth())
+                BriefCard(Modifier.weight(.5f).fillMaxWidth())
+                MusicCard(host, state, musicApp, Modifier.weight(1.2f).fillMaxWidth())
             }
         }
     }
@@ -130,53 +124,39 @@ private fun Cards(host: CarLauncherHost, state: CarUiState, catalog: AppCatalog?
 @Composable
 private fun MapCard(host: CarLauncherHost, app: CarApp?, loading: Boolean, modifier: Modifier) {
     Box(
-        modifier.clip(OneUiShapes.Panel).background(CarColors.MapCard)
-            .recoilClickable(RecoilKind.Card, OneUiShapes.Panel, enabled = app != null) { app?.let { host.open(it.packageName) } }
-            .padding(20.dp)
+        modifier.clip(CarDimens.Panel).background(CarColors.MapCard)
+            .recoilClickable(RecoilKind.Card, CarDimens.Panel, enabled = app != null) { app?.let { host.open(it.packageName) } }
+            .padding(8.dp)
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            if (app != null) Image(app.icon, null, Modifier.size(52.dp))
+        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            if (app != null) Image(app.icon, null, Modifier.size(44.dp))
             Text(app?.label ?: if (loading) "" else "No map app installed", style = OneUi.type.toolbarTitle, color = OneUi.colors.onSurface)
         }
-        if (app != null) {
-            Row(
-                Modifier.align(Alignment.BottomStart).clip(OneUiShapes.Card).background(CarColors.Shortcuts).padding(4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Shortcut(R.drawable.oui_fallback_home, "Home") { host.navigateTo(Place.HOME) }
-                Shortcut(R.drawable.oui_fallback_work, "Work") { host.navigateTo(Place.WORK) }
-            }
-        }
-    }
-}
-
-@Composable
-private fun Shortcut(icon: Int, label: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    Row(
-        modifier.heightIn(min = 52.dp).recoilClickable(RecoilKind.Button, OneUiShapes.Card, onClick = onClick).padding(horizontal = 14.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center
-    ) {
-        Icon(painterResource(icon), null, tint = OneUi.colors.onSurface, modifier = Modifier.size(24.dp))
-        Text(label, style = OneUi.type.listPrimary, color = OneUi.colors.onSurface, modifier = Modifier.padding(start = 8.dp), maxLines = 1)
+        if (app != null) PlaceShortcuts(host, Modifier.align(Alignment.BottomStart))
     }
 }
 
 @Composable
 private fun BriefCard(modifier: Modifier) {
     val context = LocalContext.current
-    val brief by produceState(Brief(greeting(), "", null)) {
+    val brief by produceState(Brief(greeting(), today(), null)) {
         while (true) {
-            value = Brief(greeting(), DateFormat.getDateInstance(DateFormat.FULL).format(Date()), nextEvent(context))
+            value = Brief(greeting(), today(), nextEvent(context))
             delay(60_000)
         }
     }
-    Column(modifier.clip(OneUiShapes.Panel).background(CarColors.Card).padding(horizontal = 20.dp, vertical = 14.dp), verticalArrangement = Arrangement.Center) {
+    Column(
+        modifier.clip(CarDimens.Panel).background(CarColors.Card).padding(horizontal = 20.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically)
+    ) {
         Text(brief.greeting, style = OneUi.type.toolbarTitle, color = OneUi.colors.onSurface, maxLines = 1)
         Text(brief.event ?: brief.date, style = OneUi.type.body, color = OneUi.colors.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
 }
 
 private data class Brief(val greeting: String, val date: String, val event: String?)
+
+private fun today(): String = DateFormat.getDateInstance(DateFormat.FULL).format(Date())
 
 private fun greeting(): String = when (LocalTime.now().hour) {
     in 5..11 -> "Good morning"
@@ -187,35 +167,56 @@ private fun greeting(): String = when (LocalTime.now().hour) {
 @Composable
 private fun MusicCard(host: CarLauncherHost, state: CarUiState, fallback: CarApp?, modifier: Modifier) {
     val now = rememberNowPlaying(state.media)
+    val app = if (now != null) AppCatalog.current.collectAsStateWithLifecycle().value?.find(state.media?.packageName) else fallback
     val packageName = if (now != null) state.media?.packageName else fallback?.packageName
     Box(
-        modifier.clip(OneUiShapes.Panel).background(CarColors.Card)
-            .recoilClickable(RecoilKind.Card, OneUiShapes.Panel, enabled = packageName != null) { packageName?.let(host::open) }
+        modifier.clip(CarDimens.Panel).background(CarColors.Card)
+            .recoilClickable(RecoilKind.Card, CarDimens.Panel, enabled = packageName != null) { packageName?.let(host::open) }
     ) {
-        now?.art?.let {
-            Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        if (now?.art != null) {
+            Image(now.art, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
             Box(Modifier.fillMaxSize().background(CarColors.ArtScrim))
+        } else {
+            Disc(Modifier.fillMaxSize())
         }
-        Column(Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 14.dp), verticalArrangement = Arrangement.Bottom) {
-            Text(now?.title ?: fallback?.label ?: "Music", style = OneUi.type.toolbarTitle, color = OneUi.colors.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(now?.artist ?: "Nothing playing", style = OneUi.type.body, color = OneUiGray.G20, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (now != null) {
-                val controls = state.media?.transportControls
-                Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Control(R.drawable.oui_fallback_skip_previous, "Previous") { controls?.skipToPrevious() }
-                    if (now.playing) Control(R.drawable.oui_fallback_pause, "Pause") { controls?.pause() }
-                    else Control(R.drawable.oui_fallback_play, "Play") { controls?.play() }
-                    Control(R.drawable.oui_fallback_skip_next, "Next") { controls?.skipToNext() }
-                }
+        if (app != null) Image(app.icon, app.label, Modifier.align(Alignment.TopEnd).padding(12.dp).size(36.dp))
+        Column(
+            Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Bottom
+        ) {
+            val title = now?.title ?: if (fallback != null) "Nothing playing" else "No music app installed"
+            Text(title, style = OneUi.type.toolbarTitle, color = OneUi.colors.onSurface, textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (!now?.artist.isNullOrEmpty()) {
+                Text(now!!.artist, style = OneUi.type.body, color = OneUiGray.G20, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            val controls = state.media?.transportControls.takeIf { now != null }
+            Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
+                Control(R.drawable.oui_fallback_skip_previous, "Previous", controls != null) { controls?.skipToPrevious() }
+                if (now?.playing == true) Control(R.drawable.oui_fallback_pause, "Pause", controls != null) { controls?.pause() }
+                else Control(R.drawable.oui_fallback_play, "Play", controls != null) { controls?.play() }
+                Control(R.drawable.oui_fallback_skip_next, "Next", controls != null) { controls?.skipToNext() }
             }
         }
     }
 }
 
+/** The record Samsung Auto shows while there is no cover. */
 @Composable
-private fun Control(icon: Int, label: String, onClick: () -> Unit) {
-    Box(Modifier.size(56.dp).recoilClickable(RecoilKind.Button, CircleShape, onClick = onClick), contentAlignment = Alignment.Center) {
-        Icon(painterResource(icon), label, tint = OneUi.colors.onSurface, modifier = Modifier.size(36.dp))
+private fun Disc(modifier: Modifier) {
+    Canvas(modifier) {
+        val middle = Offset(size.width / 2, size.height * .46f)
+        val radius = minOf(size.width, size.height) * .36f
+        drawCircle(CarColors.DiscRing, radius * 1.16f, middle, style = Stroke(1.5.dp.toPx()))
+        drawCircle(CarColors.Disc, radius, middle)
+        drawCircle(CarColors.Card, radius * .32f, middle)
+        drawCircle(CarColors.Disc, radius * .2f, middle)
+    }
+}
+
+@Composable
+private fun Control(icon: Int, label: String, enabled: Boolean, onClick: () -> Unit) {
+    Box(Modifier.size(52.dp).recoilClickable(RecoilKind.Button, CircleShape, enabled = enabled, onClick = onClick), contentAlignment = Alignment.Center) {
+        Icon(painterResource(icon), label, tint = OneUi.colors.onSurface.copy(alpha = if (enabled) 1f else .45f), modifier = Modifier.size(34.dp))
     }
 }
 

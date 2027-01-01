@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.provider.Telephony
+import android.telecom.TelecomManager
 import android.util.Log
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.core.graphics.drawable.toBitmap
@@ -14,7 +16,14 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 
 /** The phone's launchable apps and which of them are for maps or music. */
-class AppCatalog private constructor(val apps: List<CarApp>, private val mapPackages: Set<String>, private val musicPackages: Set<String>) {
+class AppCatalog internal constructor(
+    val apps: List<CarApp>,
+    private val mapPackages: Set<String>,
+    private val musicPackages: Set<String>,
+    defaultPhone: String? = null,
+    defaultMessages: String? = null,
+    defaultBrowser: String? = null
+) {
     private val byPackage = apps.associateBy { it.packageName }
     val mapApps: List<CarApp> = ranked(mapPackages, PREFERRED_MAPS)
     val musicApps: List<CarApp> = ranked(musicPackages, PREFERRED_MUSIC)
@@ -23,11 +32,24 @@ class AppCatalog private constructor(val apps: List<CarApp>, private val mapPack
     fun mapApp(settings: CarSettings): CarApp? = find(settings.mapApp) ?: mapApps.firstOrNull()
     fun musicApp(settings: CarSettings): CarApp? = find(settings.musicApp) ?: musicApps.firstOrNull()
 
+    val phoneApp: CarApp? = firstInstalled(PREFERRED_PHONE, defaultPhone)
+    private val pinned = listOfNotNull(
+        phoneApp, firstInstalled(PREFERRED_MESSAGES, defaultMessages), firstInstalled(PREFERRED_BROWSER, defaultBrowser)
+    ).distinct()
+
+    private fun firstInstalled(preferred: List<String>, default: String?) = (preferred + listOfNotNull(default)).firstNotNullOfOrNull(::find)
+
+    /** Phone, messages and browser for the taskbar: Samsung's if installed, else Google's, else the phone's default. */
+    fun pinnedApps(settings: CarSettings): List<CarApp> = pinned.filter { it.packageName !in settings.hiddenApps }
+
     private fun ranked(packages: Set<String>, preferred: List<String>) =
         apps.filter { it.packageName in packages }.sortedBy { app -> preferred.indexOf(app.packageName).let { if (it < 0) preferred.size else it } }
 
     companion object {
         private const val ICON_PX = 192
+        private val PREFERRED_PHONE = listOf("com.samsung.android.dialer", "com.google.android.dialer")
+        private val PREFERRED_MESSAGES = listOf("com.samsung.android.messaging", "com.google.android.apps.messaging")
+        private val PREFERRED_BROWSER = listOf("com.sec.android.app.sbrowser", "com.android.chrome")
         private val PREFERRED_MAPS = listOf("com.google.android.apps.maps", "com.waze")
         private val PREFERRED_MUSIC = listOf("com.spotify.music", "com.google.android.apps.youtube.music", "com.sec.android.app.music")
 
@@ -57,7 +79,13 @@ class AppCatalog private constructor(val apps: List<CarApp>, private val mapPack
                 .sortedBy { it.label.lowercase() }
             val maps = packages.queryIntentActivities(Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=home")), PackageManager.MATCH_ALL)
             val music = packages.queryIntentServices(Intent("android.media.browse.MediaBrowserService"), 0)
-            AppCatalog(apps, maps.map { it.activityInfo.packageName }.toSet(), music.map { it.serviceInfo.packageName }.toSet())
+            val browser = packages.resolveActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com")).addCategory(Intent.CATEGORY_BROWSABLE), PackageManager.MATCH_DEFAULT_ONLY)
+            AppCatalog(
+                apps, maps.map { it.activityInfo.packageName }.toSet(), music.map { it.serviceInfo.packageName }.toSet(),
+                defaultPhone = context.getSystemService(TelecomManager::class.java)?.defaultDialerPackage,
+                defaultMessages = Telephony.Sms.getDefaultSmsPackage(context),
+                defaultBrowser = browser?.activityInfo?.packageName
+            )
         }
     }
 }

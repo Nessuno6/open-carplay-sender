@@ -37,6 +37,15 @@ internal fun CarSettingsPage(host: CarLauncherHost, catalog: AppCatalog?) {
             item(key = "music") {
                 Choices("Music app", catalog?.musicApps.orEmpty(), catalog?.musicApp(settings)) { app -> preferences.update { it.copy(musicApp = app.packageName) } }
             }
+            item(key = "taskbar") {
+                Column(Modifier.clip(OneUiShapes.Card).background(CarColors.Card)) {
+                    OneUiListRow(
+                        "Taskbar",
+                        summary = (if (settings.taskbar) "Shown" else "Hidden, for more room") + " · Changes the next time the car connects",
+                        showDivider = false
+                    ) { preferences.update { it.copy(taskbar = !it.taskbar) } }
+                }
+            }
             item(key = "apps-title") {
                 Text("Apps shown on the car screen", style = OneUi.type.sectionLabel, color = OneUi.colors.onSurfaceVariant, modifier = Modifier.padding(start = 14.dp, top = 6.dp))
             }

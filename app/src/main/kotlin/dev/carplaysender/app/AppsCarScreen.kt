@@ -16,6 +16,9 @@ import dev.carplaysender.launcher.CarPage
 import dev.carplaysender.launcher.CarPreferences
 import dev.carplaysender.launcher.CarUiState
 import dev.carplaysender.launcher.HomeActivity
+import dev.carplaysender.launcher.MapBarActivity
+import dev.carplaysender.launcher.MapTopActivity
+import dev.carplaysender.launcher.TaskbarActivity
 import dev.carplaysender.launcher.Place
 import dev.carplaysender.launcher.SidebarActivity
 import dev.carplaysender.launcher.SplitApps
@@ -82,16 +85,22 @@ class AppsCarScreen(
     private val sidebar = ComponentName(context, SidebarActivity::class.java)
     private val home = ComponentName(context, HomeActivity::class.java)
     private val handle = ComponentName(context, SplitHandleActivity::class.java)
+    private val mapTop = ComponentName(context, MapTopActivity::class.java)
+    private val mapBar = ComponentName(context, MapBarActivity::class.java)
+    private val taskbar = ComponentName(context, TaskbarActivity::class.java)
+    /** Windows that take no keys, so the knob skips them. */
+    private val keyless = setOf(handle, mapTop, taskbar)
     private val assistant = findAssistant()
     val assistantPackage: String? get() = assistant?.packageName
 
     override suspend fun start(config: DisplayConfig) {
-        layout = CarLauncher.layout(config.widthPixels, config.heightPixels, config.densityDpi)
+        layout = CarLauncher.layout(config.widthPixels, config.heightPixels, config.densityDpi, CarPreferences.get(context).settings.value.taskbar)
         gap = (SplitHandleActivity.GAP.value * config.densityDpi / 160).roundToInt()
         _state.update { it.copy(stacked = layout.stacked, assistant = assistant?.packageName) }
         display.start(config)
         CarLauncher.host.value = this
         try {
+            layout.taskbar?.let { if (!start(taskbar, it)) log("The taskbar did not open") }
             check(start(sidebar, layout.sidebar) && start(home, layout.content)) { "Android refused to start the launcher" }
         } catch (e: Exception) {
             stop()
@@ -136,12 +145,12 @@ class AppsCarScreen(
             if (intruding.isNotEmpty() || mapWindow == null) {
                 // Another app opened on top, or the map exited: leave embedded-home mode cleanly.
                 embeddedMapApp = null
-                _state.update { it.copy(homeMapEmbedded = false) }
+                _state.update { it.copy(homeMapEmbedded = false, homeMapFramed = false) }
                 all.firstOrNull { it.activity == home }?.let { display.resize(it, layout.content) }
             } else {
-                // Keep embedded map and home widgets locked in their non-overlapping panes.
-                val hs = layout.homeMapSplit()
-                if (hs != null && mapWindow.bounds != hs.map) display.resize(mapWindow, hs.map)
+                // Keep the map inside its card.
+                val place = layout.homeMapSplit()?.let { if (_state.value.homeMapFramed) it.map else it.card }
+                if (place != null && mapWindow.bounds != place) display.resize(mapWindow, place)
                 val token = display.mediaSession()
                 _state.update { old ->
                     old.copy(
@@ -183,21 +192,28 @@ class AppsCarScreen(
         val mapPkg = preferredMapPackage() ?: return false
         val mapActivity = context.packageManager.getLaunchIntentForPackage(mapPkg)?.component ?: return false
         if (!start(home, hs.widgets)) return false
-        if (start(mapActivity, hs.map)) {
+        // First, because the edges of the card close themselves while there is no live map.
+        _state.update { it.copy(page = CarPage.HOME, split = null, homeMapEmbedded = true, homeMapFramed = true) }
+        val framed = start(mapTop, hs.top) && start(mapBar, hs.bar)
+        if (!framed) {
+            log("The live map's card did not open")
+            _state.update { it.copy(homeMapFramed = false) }
+        }
+        // Last, so that the knob starts in the map.
+        if (start(mapActivity, if (framed) hs.map else hs.card)) {
             embeddedMapApp = mapPkg
-            _state.update { it.copy(page = CarPage.HOME, split = null, homeMapEmbedded = true) }
             return true
         }
-        start(home, layout.content)
         embeddedMapApp = null
-        _state.update { it.copy(homeMapEmbedded = false) }
+        _state.update { it.copy(homeMapEmbedded = false, homeMapFramed = false) }
+        start(home, layout.content)
         return false
     }
 
     private suspend fun clearEmbeddedHomeMap() {
         if (embeddedMapApp == null && !_state.value.homeMapEmbedded) return
         embeddedMapApp = null
-        _state.update { it.copy(homeMapEmbedded = false) }
+        _state.update { it.copy(homeMapEmbedded = false, homeMapFramed = false) }
         window(home)?.let { if (it.bounds != layout.content) display.resize(it, layout.content) }
     }
 
@@ -219,20 +235,20 @@ class AppsCarScreen(
 
     override fun open(packageName: String) = act("open $packageName") {
         clearEmbeddedHomeMap()
-        if (openAt(packageName, layout.content)) _state.update { it.copy(page = CarPage.HOME, split = null, homeMapEmbedded = false) }
+        if (openAt(packageName, layout.content)) _state.update { it.copy(page = CarPage.HOME, split = null, homeMapEmbedded = false, homeMapFramed = false) }
     }
 
     override fun openBeside(packageName: String) = act("open $packageName beside") {
         clearEmbeddedHomeMap()
         val first = _state.value.recentApps.firstOrNull()
         when {
-            first == null -> if (openAt(packageName, layout.content)) _state.update { it.copy(page = CarPage.HOME, split = null, homeMapEmbedded = false) }
+            first == null -> if (openAt(packageName, layout.content)) _state.update { it.copy(page = CarPage.HOME, split = null, homeMapEmbedded = false, homeMapFramed = false) }
             first == packageName -> return@act
             else -> {
                 fraction = 0.5f
                 val parts = layout.split(fraction, gap)
                 if (openAt(packageName, parts.second) && openAt(first, parts.first)) {
-                    _state.update { it.copy(page = CarPage.HOME, split = SplitApps(first, packageName), splitFraction = fraction, homeMapEmbedded = false) }
+                    _state.update { it.copy(page = CarPage.HOME, split = SplitApps(first, packageName), splitFraction = fraction, homeMapEmbedded = false, homeMapFramed = false) }
                     start(handle, parts.handle)
                 }
             }
@@ -311,7 +327,23 @@ class AppsCarScreen(
         if (assistant != null && !display.startAssistant(assistant, layout.content)) log("The assistant did not open")
     }
 
-    /** The part of the phone's assistant that listens right away, as a headset button would start it. */
+    override fun back() = act("go back") {
+        // The tap may have moved the focus to the taskbar, which ignores keys.
+        val target = display.windows().firstOrNull { it.activity != sidebar && it.activity !in keyless } ?: return@act
+        if (!display.focus(target)) return@act
+        display.onHidEvent(HidInputEvent.Button(CarButton.BACK, true))
+        display.onHidEvent(HidInputEvent.Button(CarButton.BACK, false))
+    }
+
+    override fun openLast() {
+        val now = _state.value
+        now.recentApps.firstOrNull { it !in now.visibleApps }?.let(::open)
+    }
+
+    /**
+     * The phone's digital assistant, such as Gemini or Bixby, and its part that listens right away, as
+     * a headset button would start it. Without such a part only the system can start it.
+     */
     private fun findAssistant(): ComponentName? {
         val chosen = try {
             Settings.Secure.getString(context.contentResolver, "assistant")?.let(ComponentName::unflattenFromString)?.packageName
@@ -319,8 +351,9 @@ class AppsCarScreen(
             null
         }
         val able = context.packageManager.queryIntentActivities(Intent(Intent.ACTION_VOICE_COMMAND), 0).map { it.activityInfo }.filter { it.exported }
-        return (able.firstOrNull { it.packageName == chosen } ?: able.firstOrNull { it.packageName == GOOGLE })
-            ?.let { ComponentName(it.packageName, it.name) }
+        // Never another app than the chosen one: the system starts that one, and its icon and microphone have to match.
+        val app = chosen ?: GOOGLE
+        return able.firstOrNull { it.packageName == app }?.let { ComponentName(it.packageName, it.name) }
             ?: chosen?.let { ComponentName(it, "") }
     }
 
@@ -333,12 +366,12 @@ class AppsCarScreen(
         if (page == CarPage.HOME) {
             if (!embedHomeMap()) {
                 embeddedMapApp = null
-                _state.update { it.copy(page = CarPage.HOME, split = null, homeMapEmbedded = false) }
+                _state.update { it.copy(page = CarPage.HOME, split = null, homeMapEmbedded = false, homeMapFramed = false) }
                 start(home, layout.content)
             }
         } else {
             embeddedMapApp = null
-            _state.update { it.copy(page = page, split = null, homeMapEmbedded = false) }
+            _state.update { it.copy(page = page, split = null, homeMapEmbedded = false, homeMapFramed = false) }
             start(home, layout.content)
         }
     }
@@ -423,7 +456,7 @@ class AppsCarScreen(
     /** Toggles focus between the sidebar and the home page for rotary-only knobs without sideways nudge. */
     private fun focusSidebar() = act("focus sidebar") {
         val windows = display.windows()
-        val focused = windows.firstOrNull { it.activity != handle }?.activity
+        val focused = windows.firstOrNull { it.activity !in keyless }?.activity
         val target = if (focused == sidebar) {
             windows.firstOrNull { it.activity == home }
         } else {
@@ -446,14 +479,15 @@ class AppsCarScreen(
             embedded != null -> listOfNotNull(
                 windows.firstOrNull { it.activity == sidebar },
                 windows.firstOrNull { it.app == embedded },
+                windows.firstOrNull { it.activity == mapBar },
                 windows.firstOrNull { it.activity == home }
             )
             else -> listOfNotNull(
                 windows.firstOrNull { it.activity == sidebar },
-                windows.firstOrNull { it.activity != sidebar && it.activity != handle }
+                windows.firstOrNull { it.activity != sidebar && it.activity !in keyless }
             )
         }
-        val focused = windows.firstOrNull { it.activity != handle }?.taskId
+        val focused = windows.firstOrNull { it.activity !in keyless }?.taskId
         val target = row.getOrNull(row.indexOfFirst { it.taskId == focused } + step) ?: return@act
         // One step of the knob shows where focus went.
         if (display.focus(target)) display.onHidEvent(HidInputEvent.RotaryKnob(1)) else log("Could not move focus to ${target.app}")

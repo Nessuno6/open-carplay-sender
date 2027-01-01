@@ -218,7 +218,7 @@ private fun SwapPill(modifier: Modifier, onSwap: () -> Unit) {
 
 @Composable
 private fun Bar(stacked: Boolean, modifier: Modifier) {
-    Box(modifier.background(CarColors.SidebarTop), contentAlignment = Alignment.Center) {
+    Box(modifier.background(CarColors.Page), contentAlignment = Alignment.Center) {
         Box(Modifier.size(if (stacked) 56.dp else 5.dp, if (stacked) 5.dp else 56.dp).clip(OneUiShapes.Capsule).background(OneUi.colors.onSurface))
     }
 }

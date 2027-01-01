@@ -5,6 +5,7 @@ import android.media.session.MediaController
 import androidx.compose.ui.graphics.ImageBitmap
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlin.math.roundToInt
 
 data class CarApp(val label: String, val packageName: String, val className: String, val icon: ImageBitmap)
 
@@ -31,6 +32,8 @@ data class CarUiState(
     val stacked: Boolean = false,
     /** True while the real map app is placed live beside the home cards on [CarPage.HOME]. */
     val homeMapEmbedded: Boolean = false,
+    /** The bar below the live map shows the shortcuts; if Android refused it, the cards do. */
+    val homeMapFramed: Boolean = false,
     /** The phone's assistant; null if it has none that listens on request. */
     val assistant: String? = null,
     val media: MediaController? = null
@@ -51,6 +54,10 @@ interface CarLauncherHost {
     fun splitFractionAt(x: Float, y: Float): Float
     fun resizeSplit(fraction: Float)
     fun talkToAssistant()
+    /** The Back key, for whatever is open. */
+    fun back()
+    /** Returns to the app that was open before. */
+    fun openLast()
     fun show(page: CarPage)
     fun navigateTo(place: Place)
 }
@@ -62,11 +69,18 @@ interface CarLauncherHost {
 object CarLauncher {
     val host = MutableStateFlow<CarLauncherHost?>(null)
 
-    /** Areas of a display of the given size, as Samsung Auto divides it. */
-    fun layout(width: Int, height: Int, densityDpi: Int): CarLayout {
+    /** Areas of a display of the given size, as Samsung Auto in DeX divides it. */
+    fun layout(width: Int, height: Int, densityDpi: Int, taskbar: Boolean = true): CarLayout {
         val sidebar = maxOf(width * 13 / 100, 92 * densityDpi / 160).coerceAtMost(width / 3)
-        return CarLayout(Rect(0, 0, sidebar, height), Rect(sidebar, 0, width, height))
+        val bottom = if (taskbar) height - (CarDimens.Taskbar.value * densityDpi / 160).roundToInt() else height
+        return CarLayout(
+            sidebar = Rect(0, 0, sidebar, height),
+            content = Rect(sidebar, 0, width, bottom),
+            taskbar = if (taskbar) Rect(sidebar, bottom, width, height) else null,
+            densityDpi = densityDpi
+        )
     }
 }
 
-data class CarLayout(val sidebar: Rect, val content: Rect)
+/** [taskbar] is null if the user turned it off; the areas never overlap. */
+data class CarLayout(val sidebar: Rect, val content: Rect, val taskbar: Rect?, val densityDpi: Int)

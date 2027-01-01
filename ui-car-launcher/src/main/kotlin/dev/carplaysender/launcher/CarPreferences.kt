@@ -11,7 +11,9 @@ data class CarSettings(
     val musicApp: String? = null,
     val hiddenApps: Set<String> = emptySet(),
     /** 160 to 240: how large content is, see ShizukuDisplaySource.densityFor. */
-    val baseDpi: Int = 200
+    val baseDpi: Int = 200,
+    /** Show the taskbar below the apps. Applied when the display starts. */
+    val taskbar: Boolean = true
 )
 
 /** The launcher's settings; one instance per process so every window sees changes at once. */
@@ -21,7 +23,8 @@ class CarPreferences private constructor(private val prefs: SharedPreferences) {
             mapApp = prefs.getString("map", null),
             musicApp = prefs.getString("music", null),
             hiddenApps = prefs.getStringSet("hidden", null).orEmpty().toSet(),
-            baseDpi = prefs.getInt("dpi", 200)
+            baseDpi = prefs.getInt("dpi", 200),
+            taskbar = prefs.getBoolean("taskbar", true)
         )
     )
     val settings: StateFlow<CarSettings> = _settings.asStateFlow()
@@ -30,7 +33,7 @@ class CarPreferences private constructor(private val prefs: SharedPreferences) {
         val next = change(_settings.value)
         _settings.value = next
         prefs.edit().putString("map", next.mapApp).putString("music", next.musicApp)
-            .putStringSet("hidden", next.hiddenApps).putInt("dpi", next.baseDpi).apply()
+            .putStringSet("hidden", next.hiddenApps).putInt("dpi", next.baseDpi).putBoolean("taskbar", next.taskbar).apply()
     }
 
     companion object {

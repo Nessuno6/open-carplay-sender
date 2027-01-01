@@ -4,6 +4,8 @@
     <uses-permission android:name="android.permission.READ_CALENDAR" />
 
     <queries>
+        <!-- For its icon; it may have no launcher entry. -->
+        <package android:name="com.samsung.android.bixby.agent" />
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
@@ -60,5 +62,42 @@
             android:resizeableActivity="true"
             android:taskAffinity="dev.carplaysender.car.home"
             android:theme="@style/Theme.Car" />
+        <!-- Narrow windows: the edges of the live map's card, and the taskbar. Protected like the ones above. -->
+        <activity
+            android:name=".MapTopActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|uiMode|keyboard|keyboardHidden|navigation|touchscreen"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:permission="android.permission.INTERNAL_SYSTEM_WINDOW"
+            android:resizeableActivity="true"
+            android:taskAffinity="dev.carplaysender.car.maptop"
+            android:theme="@style/Theme.Car.Handle">
+            <layout android:minWidth="16dp" android:minHeight="16dp" />
+        </activity>
+        <activity
+            android:name=".MapBarActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|uiMode|keyboard|keyboardHidden|navigation|touchscreen"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:permission="android.permission.INTERNAL_SYSTEM_WINDOW"
+            android:resizeableActivity="true"
+            android:taskAffinity="dev.carplaysender.car.mapbar"
+            android:theme="@style/Theme.Car.Handle">
+            <layout android:minWidth="16dp" android:minHeight="16dp" />
+        </activity>
+        <activity
+            android:name=".TaskbarActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|uiMode|keyboard|keyboardHidden|navigation|touchscreen"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:permission="android.permission.INTERNAL_SYSTEM_WINDOW"
+            android:resizeableActivity="true"
+            android:taskAffinity="dev.carplaysender.car.taskbar"
+            android:theme="@style/Theme.Car.Handle">
+            <layout android:minWidth="16dp" android:minHeight="16dp" />
+        </activity>
     </application>
 </manifest>
