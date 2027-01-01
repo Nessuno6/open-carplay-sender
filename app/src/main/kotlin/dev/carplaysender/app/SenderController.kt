@@ -94,13 +94,13 @@ class SenderController(
     private val store = SenderStore(context)
     private val _stage = MutableStateFlow<SessionStage>(SessionStage.Idle)
     private val nowPlaying = MutableStateFlow<TrackInfo?>(null)
-    private val _log = MutableStateFlow<List<ProtocolLogEntry>>(diagnostics?.loadRecentEntries().orEmpty())
+    private val _log = MutableStateFlow(RecentLog(diagnostics?.loadRecentEntries().orEmpty()))
     private val _listenOnlyBluetooth = MutableStateFlow(store.listenOnlyBluetooth)
     private val _autoConnect = MutableStateFlow(store.autoConnect)
     private val _phoneBluetoothAddress = MutableStateFlow(store.phoneBluetoothAddress)
     private val _lastVehicle = MutableStateFlow(store.lastConnectedVehicle)
     val stage: StateFlow<SessionStage> = _stage.asStateFlow()
-    val log: StateFlow<List<ProtocolLogEntry>> = _log.asStateFlow()
+    val log: StateFlow<RecentLog> = _log.asStateFlow()
     val listenOnlyBluetooth: StateFlow<Boolean> = _listenOnlyBluetooth.asStateFlow()
     val autoConnect: StateFlow<Boolean> = _autoConnect.asStateFlow()
     val phoneBluetoothAddress: StateFlow<String?> = _phoneBluetoothAddress.asStateFlow()
@@ -113,7 +113,7 @@ class SenderController(
     private val protocolLog = ProtocolLog { entry ->
         android.util.Log.i(TAG, "${entry.layer} ${entry.direction} ${entry.summary}")
         diagnostics?.appendEntry(entry)
-        _log.update { (it + entry).takeLast(MAX_LOG) }
+        _log.update { it.add(entry, MAX_LOG) }
     }
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -157,7 +157,7 @@ class SenderController(
 
     fun clearLogs() {
         diagnostics?.clear()
-        _log.value = emptyList()
+        _log.update { it.cleared() }
     }
 
     fun setListenOnlyBluetooth(enabled: Boolean) {

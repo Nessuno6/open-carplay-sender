@@ -55,12 +55,12 @@ class DiagnosticLogStore(context: Context) {
     fun recordAppStart() {
         val header = "=== App start v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) · " +
             "${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) · ${fullTimestamp()} ==="
-        appendLineAsync(header)
+        appendLineAsync { header }
     }
 
     /** Appends a single protocol log entry to disk asynchronously. */
     fun appendEntry(entry: ProtocolLogEntry) {
-        appendLineAsync(formatEntryLine(entry))
+        appendLineAsync { formatEntryLine(entry) }
     }
 
     /** Synchronously writes crash stack trace + recent session log tail to [crashFile]. */
@@ -200,11 +200,12 @@ class DiagnosticLogStore(context: Context) {
         exceptionLine?.take(160) ?: lines.firstOrNull()?.take(160)
     }
 
-    private fun appendLineAsync(line: String) {
+    /** [line] is put together on the writing thread, because the caller may be sending sound or pictures. */
+    private fun appendLineAsync(line: () -> String) {
         if (!_savingEnabled.value) return
         writer.execute {
             runCatching {
-                synchronized(lock) { if (_savingEnabled.value) appendRawLocked(line) }
+                synchronized(lock) { if (_savingEnabled.value) appendRawLocked(line()) }
             }
         }
     }

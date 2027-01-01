@@ -26,7 +26,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -65,8 +64,15 @@ import dev.carplaysender.protocol.api.SessionStage
 import dev.carplaysender.shizuku.ShizukuState
 import dev.carplaysender.transport.LastConnectedVehicle
 import dev.chrisbanes.haze.HazeState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.transform
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
@@ -98,7 +104,8 @@ fun SenderScreen(
     target: Target?,
     showing: String?,
     lastVehicle: LastConnectedVehicle?,
-    log: List<ProtocolLogEntry>,
+    /** Not its value, because every new line would draw the whole screen again. */
+    log: StateFlow<RecentLog>,
     lastCrashSummary: String?,
     paired: List<PairedDevice>?,
     receivers: List<DiscoveredReceiver>,
@@ -190,11 +197,16 @@ fun SenderScreen(
     }
     val tabActions = if (selectedTab == SenderTab.Settings) listOf(copy) else emptyList()
 
+    // Read only where the lines are listed. Many come at once, more than anyone can read.
+    val shownLog = remember(log) { log.transform { emit(it); delay(LOG_EVERY_MS) } }.collectAsStateWithLifecycle(log.value)
+
     fun LazyListScope.logLines() {
-        if (log.isEmpty()) item(key = "log-empty") {
+        val lines = shownLog.value
+        if (lines.entries.isEmpty()) item(key = "log-empty") {
             CardGroup { ListRow("No activity yet", summary = "Protocol messages appear here once you connect.", showDivider = false) }
         }
-        items(log.asReversed()) { entry ->
+        items(lines.entries.size, key = lines::numberFromNewest, contentType = { "log" }) { index ->
+            val entry = lines.fromNewest(index)
             Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 5.dp)) {
                 Text(formatHeading(entry), style = Style.type.caption, color = Style.colors.onSurfaceVariant)
                 Text(entry.summary, style = Style.type.listSecondary, color = Style.colors.onSurface)
@@ -1049,8 +1061,11 @@ internal fun parseAddress(text: String): Target.Lan? {
     return if (port in 1..65535) Target.Lan(host, host, port) else null
 }
 
+private const val LOG_EVERY_MS = 250L
+private val LOG_TIME = DateTimeFormatter.ofPattern("HH:mm:ss.SSS", Locale.US)
+
 private fun formatHeading(entry: ProtocolLogEntry): String {
-    val time = SimpleDateFormat("HH:mm:ss.SSS", Locale.US).format(Date(entry.timestampMs))
+    val time = LOG_TIME.format(Instant.ofEpochMilli(entry.timestampMs).atZone(ZoneId.systemDefault()))
     val arrow = when (entry.direction) {
         ProtocolLogEntry.Direction.TX -> "sent"
         ProtocolLogEntry.Direction.RX -> "received"

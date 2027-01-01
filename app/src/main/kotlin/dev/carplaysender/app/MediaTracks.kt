@@ -13,6 +13,7 @@ import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.distinctUntilChanged
 
 /** What [controller]'s app plays, for the car's own displays; null for nothing. */
 internal fun tracks(context: Context, controller: MediaController): Flow<TrackInfo?> = callbackFlow {
@@ -21,15 +22,20 @@ internal fun tracks(context: Context, controller: MediaController): Flow<TrackIn
     } catch (e: PackageManager.NameNotFoundException) {
         ""
     }
+    // Kept, because asking for it again brings the whole album cover from the other app.
+    var playing = controller.metadata
     val callback = object : MediaController.Callback() {
-        override fun onMetadataChanged(metadata: MediaMetadata?) { trySend(track(metadata, controller.playbackState, app)) }
-        override fun onPlaybackStateChanged(state: PlaybackState?) { trySend(track(controller.metadata, state, app)) }
+        override fun onMetadataChanged(metadata: MediaMetadata?) {
+            playing = metadata
+            trySend(track(metadata, controller.playbackState, app))
+        }
+        override fun onPlaybackStateChanged(state: PlaybackState?) { trySend(track(playing, state, app)) }
         override fun onSessionDestroyed() { trySend(null) }
     }
     controller.registerCallback(callback, Handler(Looper.getMainLooper()))
-    trySend(track(controller.metadata, controller.playbackState, app))
+    trySend(track(playing, controller.playbackState, app))
     awaitClose { controller.unregisterCallback(callback) }
-}.conflate()
+}.distinctUntilChanged { old, new -> old == new || old != null && new != null && new.follows(old) }.conflate()
 
 internal fun track(data: MediaMetadata?, state: PlaybackState?, app: String): TrackInfo? {
     fun text(vararg keys: String) = keys.firstNotNullOfOrNull { data?.getString(it)?.takeIf(String::isNotBlank) }

@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.math.abs
 
 /** What the phone plays, for the car's own displays, such as the one between the instruments. */
 data class TrackInfo(
@@ -24,6 +25,15 @@ data class TrackInfo(
     fun positionAt(nanos: Long): Long {
         val moved = if (playing) ((nanos - measuredAtNanos) / 1_000_000 * speed).toLong() else 0
         return (positionMs + moved).coerceIn(0, if (durationMs > 0) durationMs else Long.MAX_VALUE)
+    }
+
+    /** Whether this says nothing that did not follow from [earlier]. Players report the same again and again. */
+    fun follows(earlier: TrackInfo): Boolean =
+        copy(positionMs = earlier.positionMs, measuredAtNanos = earlier.measuredAtNanos) == earlier &&
+            abs(earlier.positionAt(measuredAtNanos) - positionAt(measuredAtNanos)) < SAME_POSITION_MS
+
+    private companion object {
+        const val SAME_POSITION_MS = 700L
     }
 }
 

@@ -86,7 +86,6 @@ Music and navigation prompts do, with Shizuku running. Gemini with the car's mic
 **To do**
 
 - Lower the music while navigation speaks. The commands exist, but nothing uses them yet.
-- Stop sending the same song details to the car several times.
 - Support older units that need Apple's older pairing method (MFi-SAP), if any turn up.
 
 **Maybe later**

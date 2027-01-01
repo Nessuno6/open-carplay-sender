@@ -92,7 +92,6 @@ class MainActivity : ComponentActivity() {
                 val stage by controller.stage.collectAsStateWithLifecycle()
                 val target by controller.target.collectAsStateWithLifecycle()
                 val showing by controller.showing.collectAsStateWithLifecycle()
-                val log by controller.log.collectAsStateWithLifecycle()
                 val listenOnlyBluetooth by controller.listenOnlyBluetooth.collectAsStateWithLifecycle()
                 val phoneBluetoothAddress by controller.phoneBluetoothAddress.collectAsStateWithLifecycle()
                 val lastVehicle by controller.lastVehicle.collectAsStateWithLifecycle()
@@ -106,7 +105,7 @@ class MainActivity : ComponentActivity() {
                     target = target,
                     showing = showing,
                     lastVehicle = lastVehicle,
-                    log = log,
+                    log = controller.log,
                     lastCrashSummary = lastCrashSummary,
                     paired = paired,
                     receivers = receivers,
@@ -176,7 +175,7 @@ class MainActivity : ComponentActivity() {
     private fun copyDiagnosticLogs() = withLogs("copy logs") {
         val names = namesToRemove()
         val details = reportDetails()
-        val text = withContext(Dispatchers.IO) { diagnostics.buildFullReportText(controller.log.value, details, names) }
+        val text = withContext(Dispatchers.IO) { diagnostics.buildFullReportText(controller.log.value.entries, details, names) }
         getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("CarPlay diagnostic logs", text))
         Toast.makeText(this@MainActivity, "Logs copied to clipboard", Toast.LENGTH_SHORT).show()
     }
@@ -204,7 +203,7 @@ class MainActivity : ComponentActivity() {
     private suspend fun exportLogs(): File {
         val names = namesToRemove()
         val details = reportDetails()
-        return withContext(Dispatchers.IO) { diagnostics.exportShareFile(controller.log.value, details, names) }
+        return withContext(Dispatchers.IO) { diagnostics.exportShareFile(controller.log.value.entries, details, names) }
     }
 
     private fun withLogs(what: String, block: suspend () -> Unit) {
