@@ -51,6 +51,8 @@ class MockReceiver(private val setupCode: String = "3939") : AutoCloseable {
     @Volatile var failure: Throwable? = null
     /** Optional microphone payloads sent back as soon as a mic-enabled type-100 stream is set up. */
     var micPayloads: List<ByteArray> = emptyList()
+    /** Sends the microphone to where the sound comes from, and not to the named port. */
+    @Volatile var micToSoundSource: Boolean = false
     /** When true, accepts RTSP SETUP type=130 (iAP2 over Wi-Fi) and runs a full encrypted iAP2 handshake. */
     @Volatile var acceptIap2Tunnel: Boolean = false
     /** When true, runs an iAP2 handshake over legacy RTSP iAPSendMessage commands (BMW/Mini EntryEVO). */
@@ -62,6 +64,7 @@ class MockReceiver(private val setupCode: String = "3939") : AutoCloseable {
 
     /** What /info says about it; null leaves it out. */
     @Volatile var nightMode: Boolean? = null
+    @Volatile var oemIcon: ByteArray? = null
     /** When true, omits displays/hid/audio from unauthenticated GET /info (matches BMW/Mini EntryEVO). */
     @Volatile var omitDisplaysBeforeAuth: Boolean = false
     /** When true, only returns displays when GET /info includes a qualifier plist requesting "displays". */
@@ -209,6 +212,7 @@ class MockReceiver(private val setupCode: String = "3939") : AutoCloseable {
             ))
         }
         nightMode?.let { base["nightMode"] = PlistValue.PBool(it) }
+        oemIcon?.let { base["oemIcon"] = PlistValue.PData(it); base["oemIconLabel"] = PString("MINI") }
         return PDict(base)
     }
 
@@ -247,9 +251,13 @@ class MockReceiver(private val setupCode: String = "3939") : AutoCloseable {
         }
         val udp = DatagramSocket(0, InetAddress.getLoopbackAddress()).also(closeables::add)
         val ctrl = DatagramSocket(0, InetAddress.getLoopbackAddress()).also(closeables::add)
-        background { audioDownlink(type, udp, outKey) }
+        val answerMic = { port: Int ->
+            val inKey = hkdf(shared, "DataStream-Salt${java.lang.Long.toUnsignedString(connectionId)}", "DataStream-Input-Encryption-Key")
+            sendMic(socket.inetAddress, port, inKey, micPayloads)
+        }
+        background { audioDownlink(type, udp, outKey, answerMic.takeIf { type == 100L && micToSoundSource }) }
         val micPort = stream.int("dataPort")?.toInt()
-        if (type == 100L && micPort != null && micPort in 1..65535 && micPayloads.isNotEmpty()) {
+        if (!micToSoundSource && type == 100L && micPort != null && micPort in 1..65535 && micPayloads.isNotEmpty()) {
             val inKey = hkdf(shared, "DataStream-Salt${java.lang.Long.toUnsignedString(connectionId)}", "DataStream-Input-Encryption-Key")
             val payloads = micPayloads
             background { sendMic(socket.inetAddress, micPort, inKey, payloads) }
@@ -272,12 +280,13 @@ class MockReceiver(private val setupCode: String = "3939") : AutoCloseable {
         )
     }
 
-    private fun audioDownlink(type: Long, socket: DatagramSocket, key: ByteArray) {
+    private fun audioDownlink(type: Long, socket: DatagramSocket, key: ByteArray, answer: ((Int) -> Unit)?) {
         val buf = ByteArray(AudioPacketCodec.MAX_DATAGRAM_BYTES)
         while (true) {
             val packet = DatagramPacket(buf, buf.size)
             socket.receive(packet)
             audio.add(type to AudioPacketCodec.open(key, buf, packet.length))
+            answer?.invoke(packet.port)
         }
     }
 

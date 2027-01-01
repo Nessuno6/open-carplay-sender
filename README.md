@@ -20,6 +20,9 @@ Taken on a tablet with a CarPlay receiver app. The contacts are made up.
 
 - **Phone-side encoding & rendering**: All UI rendering, Android `AudioFlinger` mixing/resampling (48 kHz), hardware H.264 video encoding (`KEY_MAX_B_FRAMES=0`, `KEY_LATENCY=1`), and AAC-LC / Opus audio encoding run on the phone so the car head unit only performs lightweight decoding.
 - **Samsung Auto-style Home screen**: A floating sidebar, your live map app (e.g. Google Maps), a greeting or next calendar event, music controls, and a DeX-style taskbar you can turn off.
+- **Weather**: If you want, the greeting shows the sky and temperature outside, from [Open-Meteo](https://open-meteo.com/) (CC BY 4.0).
+- **Typing**: Your normal keyboard, letters in a circle for the car's knob like in a BMW or Mini, or the keyboard on the phone for your passenger.
+- **Back to your car**: A button with your car's own logo leaves CarPlay for the car's screen.
 - **Split screen + One UI tap-to-swap handle**: Drag the divider to resize or close a pane, or tap the divider to open a floating swap pill (`⇄`) overlaying both live apps.
 - **Two styles**: One UI or Material 3 Expressive, for the phone app and the car screen alike, each with its own icons, shapes and motion. Switch any time in the settings.
 - **Gemini or Bixby**: Pick who answers on the car screen and to the car's voice button. Each shows its own light while it listens; Bixby's answers are spoken in the car and written on the phone.

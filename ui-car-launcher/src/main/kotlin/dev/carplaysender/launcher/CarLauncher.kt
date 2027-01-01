@@ -47,8 +47,13 @@ data class CarUiState(
     val assistant: String? = null,
     val media: MediaController? = null,
     /** The message on screen right now. */
-    val message: CarMessage? = null
+    val message: CarMessage? = null,
+    /** The car's own screen; null if there is no car to go back to. */
+    val car: CarScreenLink? = null
 )
+
+/** @param icon the picture the car sent for itself, if it did */
+data class CarScreenLink(val label: String, val icon: ImageBitmap?)
 
 /** What the launcher's windows can ask of whoever runs the car display. */
 interface CarLauncherHost {
@@ -85,6 +90,8 @@ interface CarLauncherHost {
     fun replyToMessage(text: String)
     /** Closes the message, and stops reading it. */
     fun dismissMessage()
+    /** Leaves for the car's own screen. */
+    fun showCar()
 }
 
 /**

@@ -123,4 +123,20 @@ interface ICarDisplayService {
 
     /** Whether this app is recording, which tells when an assistant listens that has no window on the car display. */
     boolean isListening(String packageName) = 26;
+
+    /** Whether a text field on the display has the cursor; one of the FIELD constants. */
+    int textField(int displayId) = 27;
+
+    const int FIELD_NONE = 0;
+    const int FIELD_ACTIVE = 1;
+    /** And the phone's keyboard is open for it. */
+    const int FIELD_WITH_KEYBOARD = 2;
+
+    /** Shows a picture of the letters for the knob over the apps in [area]. It takes no touches itself. */
+    void showWheel(int displayId, in Rect area, in Bitmap picture) = 28;
+
+    void hideWheel(int displayId) = 29;
+
+    /** Whether text fields on the display open the keyboard on the phone instead of there. */
+    void setKeyboardOnPhone(int displayId, boolean onPhone) = 30;
 }

@@ -41,6 +41,8 @@ data class OpenedAudioPacket(
  * - Bytes 12..(len-24): ChaCha20 ciphertext of the bare codec frame
  * - Bytes (len-24)..(len-8): 16-byte Poly1305 tag (AAD = RTP header bytes 4..11 ONLY)
  * - Bytes (len-8)..len: 8-byte little-endian packet counter (nonce = 4 zero bytes + these 8 bytes)
+ *
+ * Received packets may have contributing sources or a header extension after the 12 bytes, as RTP allows.
  */
 object AudioPacketCodec {
     const val RTP_HEADER_BYTES = 12
@@ -87,7 +89,7 @@ object AudioPacketCodec {
             "Audio packet too short: $length bytes (min $OVERHEAD_BYTES)"
         }
         val header = ByteBuffer.wrap(packet, 0, RTP_HEADER_BYTES).order(ByteOrder.BIG_ENDIAN)
-        header.get() // V/P/X/CC
+        val flags = header.get().toInt()
         val payloadType = header.get().toInt() and 0x7F
         val sequence = header.short.toInt() and 0xFFFF
         val timestamp = header.int
@@ -98,8 +100,14 @@ object AudioPacketCodec {
         System.arraycopy(packet, counterOffset, nonce, 4, COUNTER_BYTES)
         val counter = ByteBuffer.wrap(packet, counterOffset, COUNTER_BYTES).order(ByteOrder.LITTLE_ENDIAN).long
 
+        var start = RTP_HEADER_BYTES + (flags and 0x0F) * 4
+        if (flags and 0x10 != 0 && start + 4 <= counterOffset) {
+            val words = ((packet[start + 2].toInt() and 0xFF) shl 8) or (packet[start + 3].toInt() and 0xFF)
+            start += 4 + words * 4
+        }
+        require(start + TAG_BYTES <= counterOffset) { "Audio packet header too long" }
         val aad = packet.copyOfRange(4, RTP_HEADER_BYTES)
-        val ciphertextWithTag = packet.copyOfRange(RTP_HEADER_BYTES, counterOffset)
+        val ciphertextWithTag = packet.copyOfRange(start, counterOffset)
         val plaintext = CryptoPrimitives.chacha20Poly1305Decrypt(key32, nonce, ciphertextWithTag, aad)
         return OpenedAudioPacket(payloadType, sequence, timestamp, ssrc, counter, plaintext)
     }

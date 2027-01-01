@@ -1,5 +1,14 @@
 package dev.carplaysender.app
 
+import dev.carplaysender.launcher.CarKeyboard
+import android.widget.Toast
+import android.os.SystemClock
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import dev.carplaysender.launcher.letterWheel
+import dev.carplaysender.launcher.CarScreenLink
+import dev.carplaysender.display.LetterWheelPainter
+import dev.carplaysender.display.WheelColors
 import dev.carplaysender.protocol.iap2.TrackInfo
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flatMapLatest
@@ -131,12 +140,15 @@ class AppsCarScreen(
     /** Windows that take no keys, so the knob skips them. */
     private val keyless = setOf(handle, sideHandle, mapTop, mapBar, taskbar)
     private val assistants = Assistants.installed(context)
+    private val speller = KnobSpeller(display::type)
+    private var size = 0 to 0
     private val assistant get() = Assistants.choose(assistants, CarPreferences.get(context).settings.value.assistant)
 
     override suspend fun start(config: DisplayConfig) {
         layout = CarLauncher.layout(config.widthPixels, config.heightPixels, config.densityDpi, CarPreferences.get(context).settings.value.taskbar)
         gap = (SplitHandleActivity.GAP.value * config.densityDpi / 160).roundToInt()
         _state.update { it.copy(stacked = layout.stacked, dark = isDark(), style = style(), assistant = assistant?.packageName) }
+        size = config.widthPixels to config.heightPixels
         display.start(config)
         CarLauncher.host.value = this
         try {
@@ -157,6 +169,9 @@ class AppsCarScreen(
             }
         }
         scope.launch { followDrag() }
+        scope.launch { followSpeller() }
+        scope.launch { watchField() }
+        scope.launch { followKeyboard() }
         scope.launch {
             _state.map { it.media }.distinctUntilChanged().flatMapLatest { media -> media?.let { tracks(context, it) } ?: flowOf(null) }.collect { onTrack(it) }
         }
@@ -660,6 +675,18 @@ class AppsCarScreen(
         display.onHidEvent(HidInputEvent.Button(CarButton.BACK, false))
     }
 
+    private var carScreen: (suspend () -> Unit)? = null
+
+    /** @param show leaves for the car's own screen */
+    fun setCar(link: CarScreenLink?, show: (suspend () -> Unit)?) {
+        carScreen = show
+        _state.update { it.copy(car = link) }
+    }
+
+    override fun showCar() {
+        scope.launch { carScreen?.invoke() }
+    }
+
     override fun openLast() {
         val now = _state.value
         now.recentApps.firstOrNull { it !in now.visibleApps }?.let(::open)
@@ -791,6 +818,112 @@ class AppsCarScreen(
         }
     }
 
+    private val keyboard get() = CarPreferences.get(context).settings.value.keyboard
+    private var knobUsedLast = false
+    private var fieldSearch: Job? = null
+    private var remindedAt = 0L
+
+    /**
+     * Looks for a text field after everything that can open one. Returns true if the event must wait,
+     * because turning the knob would leave a field that was tapped.
+     */
+    private fun followInput(event: HidInputEvent): Boolean {
+        val firstTurn = event is HidInputEvent.RotaryKnob && !knobUsedLast
+        when (event) {
+            is HidInputEvent.MultiTouch -> {
+                knobUsedLast = false
+                // Scrolling the results must not bring the letters back, so here the app has to ask for a keyboard.
+                if (event.points.none { it.isDown }) lookForField(ICarDisplayService.FIELD_WITH_KEYBOARD) else fieldSearch?.cancel()
+            }
+            is HidInputEvent.RotaryKnob, is HidInputEvent.Dpad -> knobUsedLast = true
+            is HidInputEvent.Button -> if (event.pressed && event.key == CarButton.SELECT) {
+                knobUsedLast = true
+                lookForField(ICarDisplayService.FIELD_ACTIVE)
+            }
+        }
+        if (!firstTurn || keyboard != CarKeyboard.WHEEL) return false
+        fieldSearch?.cancel()
+        fieldSearch = scope.launch { if (!openKeyboardFor(ICarDisplayService.FIELD_ACTIVE)) display.onHidEvent(event) }
+        return true
+    }
+
+    /** @param field what there has to be, one of the FIELD constants; apps take a moment for it */
+    private fun lookForField(field: Int) {
+        fieldSearch?.cancel()
+        if (keyboard == CarKeyboard.ON_SCREEN) return
+        fieldSearch = scope.launch {
+            repeat(FIELD_CHECKS) {
+                delay(FIELD_CHECK_MS)
+                if (openKeyboardFor(field)) return@launch
+            }
+        }
+    }
+
+    /** Opens the letters, or reminds whom the phone's keyboard is for. False if there is no such text field. */
+    private suspend fun openKeyboardFor(field: Int): Boolean {
+        var found = false
+        attempt("look for a text field") {
+            val now = display.textField()
+            when (keyboard) {
+                CarKeyboard.ON_SCREEN -> Unit
+                CarKeyboard.WHEEL -> if (now >= field) {
+                    found = true
+                    val target = display.windows().firstOrNull { it.activity != sidebar && it.activity !in keyless }
+                    speller.open(layout.letterWheel(target?.bounds))
+                }
+                CarKeyboard.ON_PHONE -> if (now == ICarDisplayService.FIELD_WITH_KEYBOARD) {
+                    found = true
+                    remindPassenger()
+                }
+            }
+        }
+        return found
+    }
+
+    private suspend fun remindPassenger() {
+        val now = SystemClock.elapsedRealtime()
+        if (remindedAt != 0L && now - remindedAt < REMIND_AGAIN_MS) return
+        remindedAt = now
+        withContext(Dispatchers.Main) { Toast.makeText(context, "Only to be used by the passenger", Toast.LENGTH_LONG).show() }
+    }
+
+    private suspend fun followKeyboard() = CarPreferences.get(context).settings.map { it.keyboard }.distinctUntilChanged().collect {
+        if (it != CarKeyboard.WHEEL) speller.close()
+        attempt("choose the keyboard") { display.setKeyboardOnPhone(it == CarKeyboard.ON_PHONE) }
+    }
+
+    /** While the letters are open: keeps the keyboard closed, and closes them when the text field is gone. */
+    private suspend fun watchField() {
+        speller.open.map { it != null }.distinctUntilChanged().collectLatest { open ->
+            var misses = 0
+            while (open) {
+                attempt("look for a text field") {
+                    when (display.textField()) {
+                        ICarDisplayService.FIELD_NONE -> if (++misses >= 2) speller.close() // one look can come at a bad moment
+                        ICarDisplayService.FIELD_WITH_KEYBOARD -> {
+                            misses = 0
+                            if (speller.open.value != null) display.closeKeyboard()
+                            delay(FIELD_WATCH_MS) // it takes a moment to close
+                        }
+                        else -> misses = 0
+                    }
+                }
+                delay(FIELD_WATCH_MS)
+            }
+        }
+    }
+
+    private suspend fun followSpeller() {
+        combine(speller.open, _state.map { it.dark to it.style }.distinctUntilChanged()) { open, _ -> open }.collect { open ->
+            attempt("show the letters") {
+                if (open == null) return@attempt display.hideWheel()
+                val colors = colors()
+                val painter = LetterWheelPainter(open.area.width(), open.area.height(), CarDimens.AppRadius.value * layout.densityDpi / 160)
+                display.showWheel(open.area, painter.picture(open.wheel, WheelColors(colors.card, colors.disc, colors.text, colors.accent, colors.onAccent)).asShared())
+            }
+        }
+    }
+
     private var homeHeld = false
     private var voiceHeld = false
     private var nudge = 0
@@ -802,6 +935,8 @@ class AppsCarScreen(
      * to the window that has focus.
      */
     override fun onHidEvent(event: HidInputEvent) {
+        if (speller.handle(event, size.first, size.second)) return
+        if (followInput(event)) return
         when {
             event is HidInputEvent.Button && event.key == CarButton.HOME -> {
                 if (event.pressed && !homeHeld) {
@@ -885,6 +1020,10 @@ class AppsCarScreen(
     private companion object {
         const val LOOK_CHANGE_MS = 45L
         const val REFRESH_MS = 1_000L
+        const val FIELD_CHECKS = 5
+        const val FIELD_CHECK_MS = 300L
+        const val REMIND_AGAIN_MS = 10_000L
+        const val FIELD_WATCH_MS = 700L
         /** How long a new message stays, how long there is to reply, and how long the result shows. */
         const val ALERT_MS = 10_000L
         const val REPLY_MS = 15_000L

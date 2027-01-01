@@ -4,10 +4,15 @@ import android.graphics.Bitmap
 import android.graphics.Rect
 import android.media.session.MediaSession
 import android.os.RemoteException
+import android.os.SystemClock
 import android.util.Log
+import android.view.InputDevice
+import android.view.KeyCharacterMap
+import android.view.KeyEvent
 import android.view.Surface
 import dev.carplaysender.display.HidKeyTranslator
 import dev.carplaysender.display.HidTouchTranslator
+import dev.carplaysender.display.LetterWheel
 import dev.carplaysender.protocol.api.DisplayConfig
 import dev.carplaysender.protocol.api.DisplaySource
 import dev.carplaysender.protocol.hid.HidInputEvent
@@ -39,6 +44,7 @@ class ShizukuDisplaySource(
     private sealed interface Input {
         class Hid(val event: HidInputEvent) : Input
         data object CancelTouch : Input
+        class Text(val text: String) : Input
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -66,6 +72,7 @@ class ShizukuDisplaySource(
         for (item in input) {
             try {
                 when (item) {
+                    is Input.Text -> typed(item.text).forEach { count(service.injectKey(displayId, it)) }
                     Input.CancelTouch -> touch.cancel { count(service.injectMotion(displayId, it)) }
                     is Input.Hid -> {
                         val event = item.event
@@ -142,6 +149,40 @@ class ShizukuDisplaySource(
         input.trySend(Input.Hid(event))
     }
 
+    /** Types into the text field that has the cursor, after all input before it. */
+    fun type(text: String) {
+        input.trySend(Input.Text(text))
+    }
+
+    /** Only while the keyboard is open; otherwise this is the Back key. Android opens it again if it is closed any other way. */
+    fun closeKeyboard() = type(CLOSE_KEYBOARD)
+
+    private val keyboard by lazy { KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD) }
+
+    private fun typed(text: String): List<KeyEvent> = when (text) {
+        LetterWheel.DONE -> pressed(KeyEvent.KEYCODE_ENTER)
+        LetterWheel.DELETE -> pressed(KeyEvent.KEYCODE_DEL)
+        CLOSE_KEYBOARD -> pressed(KeyEvent.KEYCODE_BACK)
+        else -> keyboard.getEvents(text.toCharArray())?.toList().orEmpty()
+    }
+
+    private fun pressed(code: Int): List<KeyEvent> {
+        val time = SystemClock.uptimeMillis()
+        return listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP).map {
+            KeyEvent(time, time, it, code, 0, 0, KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0, InputDevice.SOURCE_KEYBOARD)
+        }
+    }
+
+    /** Whether a text field has the cursor; one of the FIELD constants of the service. */
+    suspend fun textField(): Int = withContext(Dispatchers.IO) { service.textField(displayId) }
+
+    /** Whether text fields open the keyboard on the phone instead of the car display. */
+    suspend fun setKeyboardOnPhone(onPhone: Boolean) = withContext(Dispatchers.IO) { service.setKeyboardOnPhone(displayId, onPhone) }
+
+    suspend fun showWheel(area: Rect, picture: Bitmap) = withContext(Dispatchers.IO) { service.showWheel(displayId, area, picture) }
+
+    suspend fun hideWheel() = withContext(Dispatchers.IO) { service.hideWheel(displayId) }
+
     /** Ends the current touch without the click or fling that lifting the finger would cause. */
     fun cancelTouch() {
         input.trySend(Input.CancelTouch)
@@ -164,6 +205,7 @@ class ShizukuDisplaySource(
     companion object {
         private const val TAG = "ShizukuDisplaySource"
         private const val NO_DISPLAY = -1
+        private const val CLOSE_KEYBOARD = "\u001B"
 
         /**
          * Density for a head unit [heightPixels] tall. [baseDpi] (160 to 240) is what suits a

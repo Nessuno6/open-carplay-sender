@@ -1,5 +1,8 @@
 package dev.carplaysender.app
 
+import dev.carplaysender.launcher.CarScreenLink
+import androidx.compose.ui.graphics.asImageBitmap
+import android.graphics.BitmapFactory
 import dev.carplaysender.protocol.iap2.TrackInfo
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothManager
@@ -617,6 +620,8 @@ class SenderController(
         @Volatile private var audio: CarAudioController? = null
         @Volatile private var encoder: ScreenEncoder? = null
         @Volatile private var source: DisplaySource? = null
+        @Volatile private var carLink: CarScreenLink? = null
+        @Volatile private var showCarScreen: (suspend () -> Unit)? = null
         /** Null until the car says so. */
         @Volatile private var carNight: Boolean? = null
         @Volatile private var night =
@@ -643,6 +648,16 @@ class SenderController(
             val controller = CarAudioController(context, control, listener) { protocolLog.info("AUDIO", it) }
             audio = controller
             appsService?.let { controller.setService(it) }
+            carLink = CarScreenLink(info.carLabel ?: "Car", info.carIcon?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }?.asImageBitmap())
+            showCarScreen = {
+                try {
+                    control.showCarScreen()
+                    protocolLog.info("SCREEN", "Asked the car to show its own screen")
+                } catch (e: IOException) {
+                    protocolLog.info("SCREEN", "The car did not show its own screen: ${e.message}")
+                }
+            }
+            (source as? AppsCarScreen)?.setCar(carLink, showCarScreen)
             Unit
         }
 
@@ -690,6 +705,7 @@ class SenderController(
                     apps.start(config.copy(widthPixels = encoder.size.width, heightPixels = height, densityDpi = density))
                     source = apps
                     carNight?.let(apps::setCarNight) // it may have changed meanwhile
+                    apps.setCar(carLink, showCarScreen)
                     audio?.setService(service)
                     showing.value = "Launcher and apps"
                     protocolLog.info("SCREEN", "Showing the launcher")
@@ -727,7 +743,9 @@ class SenderController(
         }
 
         override fun onRequestUi(url: String) {
-            (source as? AppsCarScreen)?.openForCar(url)
+            audio?.onScreenWanted()
+            encoder?.requestKeyFrame()
+            if (url.isNotEmpty()) (source as? AppsCarScreen)?.openForCar(url)
         }
 
         override fun onChangeModes(request: ModeChangeRequest) {

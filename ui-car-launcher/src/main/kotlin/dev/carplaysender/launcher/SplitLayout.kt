@@ -157,3 +157,18 @@ private const val CLOSE_AT = 0.14f
 private const val SMALLEST = 0.25f
 /** For the two small ones of three apps, which have less to share. */
 const val SMALLEST_SIDE = 0.35f
+
+/** Where letters for the knob go: over the side away from [typingIn], the window with the text field, or else on the right, because most apps search on the left. */
+fun CarLayout.letterWheel(typingIn: Rect?): Rect {
+    val inset = 8 * densityDpi / 160
+    val area = Rect(content).apply { inset(inset, inset) }
+    val half = typingIn != null && !Rect(typingIn).contains(content.centerX(), content.centerY())
+    if (stacked) {
+        val height = minOf(area.width(), area.height() * 45 / 100)
+        return if (half && typingIn!!.centerY() > content.centerY()) Rect(area.left, area.top, area.right, area.top + height)
+        else Rect(area.left, area.bottom - height, area.right, area.bottom)
+    }
+    val width = minOf(area.height(), area.width() * 45 / 100)
+    return if (half && typingIn!!.centerX() > content.centerX()) Rect(area.left, area.top, area.left + width, area.bottom)
+    else Rect(area.right - width, area.top, area.right, area.bottom)
+}

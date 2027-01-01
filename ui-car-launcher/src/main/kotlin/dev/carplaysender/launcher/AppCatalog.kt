@@ -45,9 +45,9 @@ class AppCatalog internal constructor(
         else -> null
     }
 
-    private fun firstInstalled(preferred: List<String>, default: String?) = (preferred + listOfNotNull(default)).firstNotNullOfOrNull(::find)
+    private fun firstInstalled(preferred: List<String>, default: String?) = (listOfNotNull(default) + preferred).firstNotNullOfOrNull(::find)
 
-    /** Phone, messages and browser for the taskbar: Samsung's if installed, else Google's, else the phone's default. */
+    /** Phone, messages and browser for the taskbar: the ones the user made the default, else Samsung's, else Google's. */
     fun pinnedApps(settings: CarSettings): List<CarApp> = pinned.filter { it.packageName !in settings.hiddenApps }
 
     private fun ranked(packages: Set<String>, preferred: List<String>) =

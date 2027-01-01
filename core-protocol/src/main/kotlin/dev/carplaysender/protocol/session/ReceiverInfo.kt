@@ -31,7 +31,10 @@ class ReceiverInfo(
     val audioLatencies: List<AudioLatencyEntry> = emptyList(),
     val keepAliveSendStatsAsBody: Boolean = false,
     val keepAliveLowPower: Boolean = false,
-    val extendedFeatures: Set<String> = emptySet()
+    val extendedFeatures: Set<String> = emptySet(),
+    /** What the car calls its own screen, such as MINI, and its picture. */
+    val carLabel: String? = null,
+    val carIcon: ByteArray? = null
 ) {
     val hidDeviceCount: Int get() = hidDevices.size
     val supportsAudio: Boolean get() = audioFormats.isNotEmpty()
@@ -62,12 +65,13 @@ class ReceiverInfo(
      * a microphone, or if there is none, those without.
      */
     fun voiceStreams(audioType: String): List<AudioStreamChoice> {
+        val preference = if (audioType == CarPlayAudio.TYPE_SPEECH) AudioFormatSpec.SPEECH_PREFERENCE else AudioFormatSpec.VOICE_PREFERENCE
         for (candidate in listOf(audioType, CarPlayAudio.TYPE_DEFAULT, CarPlayAudio.TYPE_COMPATIBILITY)) {
             val entry = audioFormats.firstOrNull {
                 it.type == CarPlayAudio.STREAM_MAIN && it.audioType.equals(candidate, ignoreCase = true)
             } ?: continue
             for (mask in listOf(entry.outputFormats and entry.inputFormats, entry.outputFormats)) {
-                val formats = AudioFormatSpec.VOICE_PREFERENCE.filter { (mask and it.bit) != 0L }
+                val formats = preference.filter { (mask and it.bit) != 0L }
                 val withMic = mask != 0L && mask and entry.inputFormats == mask
                 if (formats.isNotEmpty()) return formats.map { AudioStreamChoice(CarPlayAudio.STREAM_MAIN, audioType, it, supportsMic = withMic) }
             }
@@ -221,7 +225,11 @@ class ReceiverInfo(
                 audioLatencies = audioLatencies,
                 keepAliveSendStatsAsBody = info.bool("keepAliveSendStatsAsBody") ?: false,
                 keepAliveLowPower = info.bool("keepAliveLowPower") ?: false,
-                extendedFeatures = info.array("extendedFeatures").orEmpty().filterIsInstance<PlistValue.PString>().map { it.value }.toSet()
+                extendedFeatures = info.array("extendedFeatures").orEmpty().filterIsInstance<PlistValue.PString>().map { it.value }.toSet(),
+                carLabel = info.string("oemIconLabel")?.takeIf { it.isNotBlank() },
+                // Some cars send one picture, others a list of sizes.
+                carIcon = info.array("oemIcons").orEmpty().filterIsInstance<PlistValue.PDict>()
+                    .maxByOrNull { it.int("widthPixels") ?: 0L }?.data("imageData") ?: info.data("oemIcon")
             )
         }
 

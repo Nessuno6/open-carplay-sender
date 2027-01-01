@@ -73,6 +73,9 @@ interface SessionControl {
 
     suspend fun duckAudio(durationMs: Int, volumeDb: Double = -12.0)
     suspend fun unduckAudio(durationMs: Int)
+
+    /** Asks the car to show its own screen. CarPlay and its sound go on. */
+    suspend fun showCarScreen()
 }
 
 /** Supplies the picture and consumes the input of a running session. */
@@ -763,7 +766,7 @@ class CarPlaySession(
             val wantMic = request.wantMicrophone && onMicFrame != null && request.type == CarPlayAudio.STREAM_MAIN
             val connectionId = random.nextLong() ushr 1
             val downlinkUdp = network.openUdp()
-            val micUdp = if (wantMic) network.openUdp() else null
+            val micUdp = downlinkUdp.takeIf { wantMic }
             try {
                 val setupPlist = audioStreamSetup(request, connectionId, micUdp?.localPort)
                 log.info("AUDIO", "SETUP type=${request.type} ${request.audioType} ${request.format.codec}@${request.format.sampleRate}Hz mic=$wantMic")
@@ -774,7 +777,6 @@ class CarPlaySession(
                 if (accepted == null) {
                     log.info("AUDIO", "Head unit declined audio stream type=${request.type} (${request.audioType})")
                     runCatching { downlinkUdp.close() }
-                    runCatching { micUdp?.close() }
                     return null
                 }
                 val dataPort = port(accepted, "dataPort")
@@ -797,6 +799,7 @@ class CarPlaySession(
                         peerHost = host,
                         key = SessionKeys.mediaInput(secret, connectionId),
                         format = request.format,
+                        log = { log.info("AUDIO", it) },
                         onFrame = onMicFrame
                     )
                 } else null
@@ -811,7 +814,6 @@ class CarPlaySession(
                 active
             } catch (e: Throwable) {
                 runCatching { downlinkUdp.close() }
-                runCatching { micUdp?.close() }
                 throw e
             }
         }
@@ -905,8 +907,10 @@ class CarPlaySession(
             )
         }
 
-        private suspend fun sendCommand(type: String, params: PlistValue.PDict) {
-            val plist = PlistValue.PDict(linkedMapOf("type" to PlistValue.PString(type), "params" to params))
+        override suspend fun showCarScreen() = sendCommand("requestUI", null)
+
+        private suspend fun sendCommand(type: String, params: PlistValue.PDict?) {
+            val plist = PlistValue.PDict(linkedMapOf<String, PlistValue>("type" to PlistValue.PString(type)).apply { if (params != null) put("params", params) })
             val reply = rtsp.request("POST", "/command", plist)
             if (type == "modesChanged" && reply.body.isNotEmpty()) {
                 runCatching { reply.bodyAsPlist() }.onSuccess { parsed ->

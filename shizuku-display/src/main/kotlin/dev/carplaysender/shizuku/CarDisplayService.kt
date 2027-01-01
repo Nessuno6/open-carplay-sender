@@ -76,19 +76,19 @@ class CarDisplayService(private val base: Context) : ICarDisplayService.Stub() {
         val created = manager.createVirtualDisplay(name, width, height, densityDpi, surface, flags())
         display = created
         overlay = CarOverlay(created.display.displayId, width, height)
-        showKeyboardOn(created.display.displayId)
+        setKeyboardPolicy(created.display.displayId, IME_POLICY_LOCAL)
         created.display.displayId.also { ServiceLog.i(TAG, "Created display $it: ${width}x$height at $densityDpi dpi") }
     }
 
-    /** Without this, tapping a text field on the car display opens the keyboard on the phone. */
-    private fun showKeyboardOn(displayId: Int) {
+    /** Without [IME_POLICY_LOCAL], a text field on the car display opens the keyboard on the phone. */
+    private fun setKeyboardPolicy(displayId: Int, policy: Int) {
         try {
             val binder = Class.forName("android.os.ServiceManager").getMethod("getService", String::class.java).invoke(null, "window")
             val windows = Class.forName("android.view.IWindowManager\$Stub").getMethod("asInterface", IBinder::class.java).invoke(null, binder)
             Class.forName("android.view.IWindowManager").getMethod("setDisplayImePolicy", Int::class.java, Int::class.java)
-                .invoke(windows, displayId, IME_POLICY_LOCAL)
+                .invoke(windows, displayId, policy)
         } catch (e: ReflectiveOperationException) {
-            ServiceLog.w(TAG, "The keyboard will open on the phone", e) // inconvenient, but the display still works
+            ServiceLog.w(TAG, "Could not choose where the keyboard opens", e) // inconvenient, but the display still works
         }
     }
 
@@ -318,6 +318,35 @@ class CarDisplayService(private val base: Context) : ICarDisplayService.Stub() {
         raise(taskId)
         resizeTask(taskId, bounds)
         true
+    }
+
+    override fun textField(displayId: Int): Int {
+        val token = Binder.clearCallingIdentity()
+        return try {
+            if (find(displayId) == null) ICarDisplayService.FIELD_NONE else TextFields.find(displayId)
+        } catch (e: Exception) {
+            ServiceLog.w(TAG, "Could not tell whether a text field is active", e)
+            ICarDisplayService.FIELD_NONE
+        } finally {
+            Binder.restoreCallingIdentity(token)
+        }
+    }
+
+    override fun setKeyboardOnPhone(displayId: Int, onPhone: Boolean) {
+        val token = Binder.clearCallingIdentity()
+        try {
+            if (find(displayId) != null) setKeyboardPolicy(displayId, if (onPhone) IME_POLICY_PHONE else IME_POLICY_LOCAL)
+        } finally {
+            Binder.restoreCallingIdentity(token)
+        }
+    }
+
+    override fun showWheel(displayId: Int, area: Rect, picture: Bitmap) {
+        if (find(displayId) != null) overlay?.showWheel(area, picture)
+    }
+
+    override fun hideWheel(displayId: Int) {
+        if (find(displayId) != null) overlay?.hideWheel()
     }
 
     override fun isListening(packageName: String): Boolean {
@@ -617,6 +646,7 @@ class CarDisplayService(private val base: Context) : ICarDisplayService.Stub() {
         const val ASSISTANT_CHECK_MS = 75L
         const val ASSISTANT_SETTLED = 4
         const val IME_POLICY_LOCAL = 0
+        const val IME_POLICY_PHONE = 1
         val CALL_MODES = setOf(AudioManager.MODE_RINGTONE, AudioManager.MODE_IN_CALL, AudioManager.MODE_IN_COMMUNICATION)
 
         // DisplayManager flags that are not public API.

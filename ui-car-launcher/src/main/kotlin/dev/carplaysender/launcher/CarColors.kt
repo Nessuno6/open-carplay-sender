@@ -1,5 +1,7 @@
 package dev.carplaysender.launcher
 
+import dev.carplaysender.dashboard.oneui.OneUiLightColors
+import dev.carplaysender.dashboard.oneui.OneUiDarkColors
 import android.content.Context
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -76,12 +78,21 @@ internal val CarColors: CarPalette
     @Composable @ReadOnlyComposable get() = LocalExpressivePalette.current ?: if (Style.colors.isDark) DarkPalette else LightPalette
 
 /** The same colours for what the Shizuku service draws. */
-class ServiceColors(val page: Int, val card: Int)
+class ServiceColors(val page: Int, val card: Int, val disc: Int, val text: Int, val accent: Int, val onAccent: Int)
 
 fun serviceColors(context: Context, style: AppStyle, dark: Boolean): ServiceColors {
-    val palette = if (style == AppStyle.EXPRESSIVE) expressivePalette(expressiveScheme(context, dark)) else if (dark) DarkPalette else LightPalette
-    return ServiceColors(palette.Page.toArgb(), palette.Card.toArgb())
+    if (style == AppStyle.EXPRESSIVE) {
+        val scheme = expressiveScheme(context, dark)
+        val palette = expressivePalette(scheme)
+        return serviceColors(palette, scheme.secondaryContainer, scheme.onSurface, scheme.primary, scheme.onPrimary)
+    }
+    val palette = if (dark) DarkPalette else LightPalette
+    val tokens = if (dark) OneUiDarkColors else OneUiLightColors
+    return serviceColors(palette, palette.Shortcuts, tokens.onSurface, tokens.accent, Color.White)
 }
+
+private fun serviceColors(palette: CarPalette, disc: Color, text: Color, accent: Color, onAccent: Color) =
+    ServiceColors(palette.Page.toArgb(), palette.Card.toArgb(), disc.toArgb(), text.toArgb(), accent.toArgb(), onAccent.toArgb())
 
 /** When the car screen is light. [AUTO] does what the car asks for, or is like the phone if the car says nothing. */
 enum class CarLook {

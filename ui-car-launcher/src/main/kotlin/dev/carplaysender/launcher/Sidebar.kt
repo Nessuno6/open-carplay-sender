@@ -66,10 +66,11 @@ internal fun Sidebar(host: CarLauncherHost, catalog: AppCatalog?) {
     BoxWithConstraints(
         Modifier.fillMaxSize().background(CarColors.Page).padding(CarDimens.Margin).clip(CarDimens.Panel).background(CarColors.Sidebar)
     ) {
-        // Six targets, the clock and gaps have to fit; 48dp is the smallest comfortable target.
-        val icon = minOf(maxWidth * 0.56f, maxHeight * 0.115f).coerceIn(40.dp, 72.dp)
+        // Six targets, or seven in a car, the clock and gaps have to fit; 48dp is the smallest comfortable target.
+        val targets = if (state.car != null) 7 else 6
+        val icon = minOf(maxWidth * 0.56f, maxHeight * (if (targets == 7) 0.1f else 0.115f)).coerceIn(40.dp, 72.dp)
         // Fixed distances: a target must not move when another one appears.
-        val gap = ((maxHeight - 28.dp - 48.dp - icon * 6) / 6).coerceIn(4.dp, 28.dp)
+        val gap = ((maxHeight - 28.dp - 48.dp - icon * targets) / targets).coerceIn(4.dp, 28.dp)
         Column(
             Modifier.fillMaxSize().padding(vertical = 14.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -91,6 +92,10 @@ internal fun Sidebar(host: CarLauncherHost, catalog: AppCatalog?) {
                 AppsSlot(icon) { host.show(CarPage.APPS) }
             } else {
                 GlyphSlot(AppIcon.HOME.painter(), "Home", icon, onClick = host::home)
+            }
+            state.car?.let { car ->
+                if (car.icon != null) AppSlot(CarApp(car.label, "", "", car.icon), active = false, icon, host::showCar)
+                else GlyphSlot(AppIcon.CAR.painter(), car.label, icon, onClick = host::showCar)
             }
         }
     }

@@ -67,7 +67,7 @@ class CarLauncherTest {
     }
 
     @Test
-    fun `phone, messages and browser are Samsung's, else Google's, else the default`() {
+    fun `phone, messages and browser are the user's defaults, else Samsung's, else Google's`() {
         fun pinned(vararg installed: String) = AppCatalog(
             installed.map { CarApp(it, it, "", Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888).asImageBitmap()) }, emptySet(), emptySet(),
             defaultPhone = "other.phone", defaultMessages = "other.messages", defaultBrowser = "other.browser"
@@ -76,9 +76,9 @@ class CarLauncherTest {
         val others = arrayOf("other.phone", "other.messages", "other.browser")
         val google = arrayOf("com.google.android.dialer", "com.google.android.apps.messaging", "com.android.chrome")
         val samsung = arrayOf("com.samsung.android.dialer", "com.samsung.android.messaging", "com.sec.android.app.sbrowser")
-        assertEquals(samsung.toList(), pinned(*others, *google, *samsung))
-        assertEquals(google.toList(), pinned(*others, *google))
-        assertEquals(others.toList(), pinned(*others))
+        assertEquals(others.toList(), pinned(*others, *google, *samsung))
+        assertEquals(samsung.toList(), pinned(*google, *samsung))
+        assertEquals(google.toList(), pinned(*google))
         assertEquals(emptyList<String>(), pinned("unrelated"))
     }
 
@@ -135,5 +135,16 @@ class CarLauncherTest {
         assertEquals(listOf("OK"), message.copy(state = CarMessage.State.READING).offeredReplies)
         assertEquals(listOf("OK"), message.copy(state = CarMessage.State.READ).offeredReplies)
         assertEquals(emptyList<String>(), message.copy(preview = "Hi", state = CarMessage.State.SENT).offeredReplies)
+    }
+
+    @Test
+    fun `letters for the knob stay inside the content and off the app that is typed in`() {
+        val wide = CarLauncher.layout(1180, 480, 133)
+        val right = wide.letterWheel(wide.content)
+        assertTrue(wide.content.contains(right) && right.centerX() > wide.content.centerX())
+        val app = Rect(wide.content.centerX() + 10, 0, wide.content.right, wide.content.bottom)
+        assertTrue(wide.letterWheel(app).centerX() < wide.content.centerX())
+        val tall = CarLauncher.layout(800, 1280, 200)
+        assertTrue(tall.content.contains(tall.letterWheel(null)) && tall.letterWheel(null).centerY() > tall.content.centerY())
     }
 }

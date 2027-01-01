@@ -63,6 +63,9 @@ data class AudioFormatSpec(
             PCM_48K_MONO, PCM_24K_MONO, PCM_16K_MONO, PCM_8K_MONO
         )
 
+        /** An iPhone uses 24 kHz for Siri, so that is what cars surely record for. */
+        val SPEECH_PREFERENCE: List<AudioFormatSpec> = listOf(OPUS_24K_MONO) + (VOICE_PREFERENCE - OPUS_24K_MONO)
+
         fun fromBit(bit: Long): AudioFormatSpec? = ALL.firstOrNull { it.bit == bit }
     }
 }

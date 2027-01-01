@@ -156,6 +156,15 @@ private fun BriefCard(modifier: Modifier) {
             delay(60_000)
         }
     }
+    val settings by CarPreferences.get(context).settings.collectAsStateWithLifecycle()
+    val weather by produceState<Weather?>(null, settings.weather) {
+        value = null
+        while (settings.weather) {
+            value = WeatherSource.now(context)
+            delay(if (value == null) 60_000 else 5 * 60_000)
+        }
+    }
+    weather?.let { return WeatherCard(it, brief.greeting, brief.event ?: brief.date, modifier) }
     if (Style.expressive) return ExpressiveBriefCard(brief.greeting, brief.event ?: brief.date, modifier)
     Column(
         modifier.clip(CarDimens.Panel).background(CarColors.Card).padding(horizontal = 20.dp, vertical = 12.dp),

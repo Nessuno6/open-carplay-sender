@@ -32,8 +32,9 @@ internal class CarOverlay(private val displayId: Int, private val width: Int, pr
     private val backdrop = Layer("CarBackdrop", Int.MIN_VALUE + 10)
     private var backdropColor: Int? = null
     private val corners = Layer("CarCorners", TOP)
-    private val cards = Layer("CarCards", TOP + 1)
-    private val light = Layer("CarGlow", TOP + 2, GLOW_SCALE)
+    private val wheel = Layer("CarWheel", TOP + 1)
+    private val cards = Layer("CarCards", TOP + 2)
+    private val light = Layer("CarGlow", TOP + 3, GLOW_SCALE)
     private val around by lazy { GlowPainter(width / GLOW_SCALE, height / GLOW_SCALE) }
     private val fromBelow by lazy { RisingLightPainter(width / GLOW_SCALE, height / GLOW_SCALE) }
     private var glowPainter: LightPainter? = null
@@ -83,7 +84,7 @@ internal class CarOverlay(private val displayId: Int, private val width: Int, pr
     /** Covers [panes] with cards that show [newIcons]; null keeps the icons of before. */
     fun cover(area: Rect, panes: List<Rect>, newIcons: List<Bitmap>?, cardColor: Int) = post {
         handler.removeCallbacks(fade)
-        if (newIcons != null) icons = newIcons.map { if (it.config == Bitmap.Config.HARDWARE) it.copy(Bitmap.Config.ARGB_8888, false) else it }
+        if (newIcons != null) icons = newIcons.map(::readable)
         card.color = cardColor
         cards.draw { canvas ->
             canvas.drawRect(area, back)
@@ -101,6 +102,8 @@ internal class CarOverlay(private val displayId: Int, private val width: Int, pr
         }
     }
 
+    private fun readable(picture: Bitmap) = if (picture.config == Bitmap.Config.HARDWARE) picture.copy(Bitmap.Config.ARGB_8888, false) else picture
+
     /** A split handle's bar, in the gap between two parts of the same width or height. */
     private fun drawGrip(canvas: Canvas, first: Rect, second: Rect) {
         val long = radius * 1.08f
@@ -111,6 +114,13 @@ internal class CarOverlay(private val displayId: Int, private val width: Int, pr
         val (halfWidth, halfHeight) = if (stacked) long to thick else thick to long
         canvas.drawRoundRect(x - halfWidth, y - halfHeight, x + halfWidth, y + halfHeight, thick, thick, grip)
     }
+
+    /** @param picture drawn by the app, because a process started by the shell has no fonts */
+    fun showWheel(area: Rect, picture: Bitmap) = post {
+        wheel.draw { it.drawBitmap(readable(picture), null, area, image) }
+    }
+
+    fun hideWheel() = post { wheel.hide() }
 
     private var fadeStart = 0L
 
@@ -170,6 +180,7 @@ internal class CarOverlay(private val displayId: Int, private val width: Int, pr
             backdrop.remove()
             corners.remove()
             cards.remove()
+            wheel.remove()
         }
         thread.quitSafely()
     }

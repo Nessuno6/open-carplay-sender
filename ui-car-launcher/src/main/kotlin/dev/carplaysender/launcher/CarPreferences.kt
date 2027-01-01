@@ -7,6 +7,13 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
+/** What opens for a text field on the car screen. */
+enum class CarKeyboard(val label: String, val about: String) {
+    ON_SCREEN("Normal", "Your keyboard, on the car screen"),
+    WHEEL("Rotating", "Letters in a circle on the car screen. Turn the car's knob, or tap them"),
+    ON_PHONE("On the phone", "Your keyboard, on the phone. Only to be used by the passenger, never while driving")
+}
+
 data class CarSettings(
     val mapApp: String? = null,
     val musicApp: String? = null,
@@ -27,6 +34,9 @@ data class CarSettings(
     val assistant: String? = null,
     /** The assistant floats over the apps and does not see the phone's screen; otherwise it opens in a card. */
     val assistantOverApps: Boolean = true,
+    val keyboard: CarKeyboard = CarKeyboard.ON_SCREEN,
+    /** The sky behind the greeting. Off until the user wants it, because it needs the phone's position. */
+    val weather: Boolean = false,
     val look: CarLook = CarLook.AUTO,
     /** Of the car screen and the phone app. */
     val style: AppStyle = AppStyle.default
@@ -50,6 +60,8 @@ class CarPreferences private constructor(private val prefs: SharedPreferences) {
             combos = prefs.getString("combos", null)?.lines()?.mapNotNull(Combo::decode) ?: Combo.DEFAULTS,
             assistant = prefs.getString("assistant", null),
             assistantOverApps = prefs.getBoolean("assistant_over_apps", true),
+            keyboard = CarKeyboard.entries.firstOrNull { it.name == prefs.getString("keyboard", null) } ?: CarKeyboard.ON_SCREEN,
+            weather = prefs.getBoolean("weather", false),
             look = CarLook.entries.firstOrNull { it.name == prefs.getString("look", null) } ?: CarLook.AUTO,
             style = AppStyle.entries.firstOrNull { it.name == prefs.getString("style", null) } ?: AppStyle.default
         )
@@ -64,7 +76,7 @@ class CarPreferences private constructor(private val prefs: SharedPreferences) {
             .putBoolean("messages", next.messages).putBoolean("group_messages", next.groupMessages)
             .putBoolean("message_preview", next.messagePreview).putString("replies", next.replies.joinToString("\n"))
             .putString("combos", next.combos.joinToString("\n") { it.encode() }).putBoolean("assistant_over_apps", next.assistantOverApps)
-            .putString("assistant", next.assistant).putString("look", next.look.name).putString("style", next.style.name).apply()
+            .putString("assistant", next.assistant).putString("keyboard", next.keyboard.name).putBoolean("weather", next.weather).putString("look", next.look.name).putString("style", next.style.name).apply()
     }
 
     companion object {

@@ -77,6 +77,18 @@ class AudioProtocolTest {
     }
 
     @Test
+    fun `packets with contributing sources and a header extension are opened`() {
+        val key = ByteArray(32) { it.toByte() }
+        val wire = AudioPacketCodec.seal(key, 100, 1, 480, 7, 3L, byteArrayOf(5, 6, 7, 8))
+        val extra = byteArrayOf(0, 0, 0, 1) + byteArrayOf(0x10, 0, 0, 1, 9, 9, 9, 9)
+        val longer = wire.copyOfRange(0, 12) + extra + wire.copyOfRange(12, wire.size)
+        longer[0] = 0x91.toByte() // one source, and an extension
+        assertEquals(listOf<Byte>(5, 6, 7, 8), AudioPacketCodec.open(key, longer).payload.toList())
+        longer[0] = 0x9F.toByte() // claims more than there is
+        assertTrue(runCatching { AudioPacketCodec.open(key, longer) }.exceptionOrNull() is IllegalArgumentException)
+    }
+
+    @Test
     fun `timing sync packet matches AirPlay 20-byte RTCP layout`() {
         val first = AudioPacketCodec.buildTimingSync(true, 1, 960, 0x0102030405060708L, 1920)
         assertEquals(20, first.size)
@@ -138,7 +150,8 @@ class AudioProtocolTest {
         val speech = info.selectVoiceStream(CarPlayAudio.TYPE_SPEECH)!!
         assertEquals(CarPlayAudio.STREAM_MAIN, speech.type)
         assertEquals(CarPlayAudio.TYPE_SPEECH, speech.audioType)
-        assertEquals(AudioFormatSpec.OPUS_48K_MONO, speech.format)
+        assertEquals(AudioFormatSpec.OPUS_24K_MONO, speech.format, "as an iPhone does for Siri")
+        assertEquals(AudioFormatSpec.OPUS_48K_MONO, info.selectVoiceStream(CarPlayAudio.TYPE_TELEPHONY)!!.format)
         assertTrue(speech.supportsMic)
     }
 
@@ -156,7 +169,7 @@ class AudioProtocolTest {
             diplayInfo(listOf(fmt(100, "speechRecognition", 0x70004154, 0)))
         )
         val outOnly = noMic.selectVoiceStream(CarPlayAudio.TYPE_SPEECH)!!
-        assertEquals(AudioFormatSpec.OPUS_48K_MONO, outOnly.format)
+        assertEquals(AudioFormatSpec.OPUS_24K_MONO, outOnly.format)
         assertFalse(outOnly.supportsMic)
 
         val noAudio = ReceiverInfo.parse(diplayInfo(emptyList()))

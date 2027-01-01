@@ -371,10 +371,16 @@ fun SenderScreen(
         item(key = "settings-appearance") {
             SectionLabel("Appearance")
             AppearanceCard()
+            Spacer(Modifier.height(12.dp))
+            WeatherSetting()
         }
         if (assistants.size > 1) item(key = "settings-assistant") {
             SectionLabel("Assistant")
             AssistantCard(assistants)
+        }
+        item(key = "settings-keyboard") {
+            SectionLabel("Keyboard")
+            KeyboardCard()
         }
         item(key = "settings-messages") {
             SectionLabel("Messages")

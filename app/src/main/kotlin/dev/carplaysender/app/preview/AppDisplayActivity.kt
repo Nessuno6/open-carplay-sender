@@ -210,7 +210,9 @@ private fun Controls(ui: PreviewUi, model: AppDisplayViewModel, modifier: Modifi
                 ActionButton("Knob right", main = false) { model.turnKnob(1) }
                 ActionButton("Select", main = false) { model.press(CarButton.SELECT) }
                 ActionButton("To sidebar", main = false) { model.nudge(left = true) }
-                ActionButton("To app", main = false) { model.nudge(left = false) }
+                ActionButton("To app", main = false) { model.nudge(right = true) }
+                ActionButton("Knob up", main = false) { model.nudge(up = true) }
+                ActionButton("Knob down", main = false) { model.nudge(down = true) }
             }
         }
         SectionLabel("Size of content (restarts the display)")

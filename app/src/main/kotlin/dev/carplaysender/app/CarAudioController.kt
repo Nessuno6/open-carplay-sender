@@ -1,5 +1,6 @@
 package dev.carplaysender.app
 
+import dev.carplaysender.protocol.session.ResourceTransfer
 import kotlinx.coroutines.currentCoroutineContext
 import dev.carplaysender.protocol.session.RtspStatusException
 import android.content.Context
@@ -125,7 +126,13 @@ class CarAudioController(
             val job = scope.launch { runAssistantSession(currentService, ready) }
             activeVoiceJob.set(job)
         }
-        withTimeoutOrNull(2_500L) { ready.await() }
+        withTimeoutOrNull(ASSISTANT_READY_MS) { ready.await() }
+    }
+
+    /** The user went back from the car's own screen to CarPlay. */
+    fun onScreenWanted() {
+        if (screenEntity == CarPlayAudio.ENTITY_CONTROLLER) return
+        onChangeModes(ModeChangeRequest(listOf(ResourceTransfer(CarPlayAudio.RESOURCE_SCREEN, CarPlayAudio.TRANSFER_UNTAKE, 0))))
     }
 
     fun onChangeModes(request: ModeChangeRequest) {
@@ -318,7 +325,8 @@ class CarAudioController(
         val hasMic get() = micOut != null
         @Volatile var micFrames = 0
             private set
-        private var micOut: ParcelFileDescriptor.AutoCloseOutputStream? = null
+        val unusablePackets get() = if (::stream.isInitialized) stream.uplink?.invalidPackets ?: 0 else 0
+        @Volatile private var micOut: ParcelFileDescriptor.AutoCloseOutputStream? = null
         private var micRate = 0
         private var decoder: AudioFrameDecoder? = null
 
@@ -365,6 +373,13 @@ class CarAudioController(
             null
         }
 
+        /** Lets the assistant listen through the phone's own microphone. */
+        fun usePhoneMic() {
+            runCatching { micOut?.close() }
+            micOut = null
+            runCatching { svc.closeMicInjection() }
+        }
+
         suspend fun close() {
             if (::stream.isInitialized) closeStreamSafely(stream)
             runCatching { micOut?.close() }
@@ -405,10 +420,11 @@ class CarAudioController(
                 )
             }
             log("Assistant audio active (mic=${link.hasMic}, ${fmt.codec}@${fmt.sampleRate}Hz)")
-            ready.complete(Unit)
-
             val keepAlive = AudioFrameEncoder.quietKeepAlivePcm(fmt)
-            val startMs = System.currentTimeMillis()
+            val openedMs = System.currentTimeMillis()
+            var startMs = openedMs
+            var turn = AssistantTurn(openedMs)
+            val listener = assistantListener()
             var lastSpokenMs = 0L
             var audibleRunFrames = 0
             val paceMs = fmt.frameDurationMs.toLong().coerceAtLeast(10L)
@@ -429,6 +445,16 @@ class CarAudioController(
                     else -> VoiceChunk(Pcm.mix(prompt.pcm, other), audible = true)
                 }?.let { VoiceChunk(Pcm.slowDown(it.pcm, factor), it.audible) }
                 val now = System.currentTimeMillis()
+                // The assistant waits for this, so that it hears one microphone from its first word on.
+                if (!ready.isCompleted && (link.micFrames > 0 || !link.hasMic || now - openedMs >= CAR_MIC_WAIT_MS)) {
+                    if (link.hasMic && link.micFrames == 0) {
+                        log("The car sends no microphone sound; using the phone's microphone")
+                        link.usePhoneMic()
+                    }
+                    startMs = now
+                    turn = AssistantTurn(now)
+                    ready.complete(Unit)
+                }
                 if (chunk != null) {
                     if (chunk.audible) {
                         audibleRunFrames++
@@ -448,7 +474,10 @@ class CarAudioController(
                                 }
                             }
                         }
-                        if (hasSpoken) lastSpokenMs = now
+                        if (hasSpoken) {
+                            lastSpokenMs = now
+                            turn.heard(now)
+                        }
                         encoder.encode(chunk.pcm, 0, chunk.pcm.size)
                     } else {
                         audibleRunFrames = 0
@@ -465,9 +494,7 @@ class CarAudioController(
                     encoder.encode(keepAlive, 0, keepAlive.size)
                 }
 
-                val doneAfterReply = hasSpoken && (now - lastSpokenMs >= ASSISTANT_POST_REPLY_MS)
-                val timedOutListening = !hasSpoken && (now - startMs >= ASSISTANT_LISTEN_TIMEOUT_MS)
-                if (doneAfterReply || timedOutListening) break
+                if (turn.isOver(now) { listener != null && runCatching { svc.isListening(listener) }.getOrDefault(false) }) break
             }
         } catch (_: CancellationException) {
             // Cancelled by a newer assistant press or session shutdown.
@@ -490,7 +517,7 @@ class CarAudioController(
                     )
                 }
             }
-            log("Assistant audio ended (reply heard=$hasSpoken, microphone packets=${link.micFrames})")
+            log("Assistant audio ended (reply heard=$hasSpoken, microphone packets=${link.micFrames}, unusable=${link.unusablePackets})")
         }
     }
 
@@ -651,9 +678,10 @@ class CarAudioController(
         const val VOICE_LATENCY_MS = 240
         const val MEDIA_IDLE_TEARDOWN_MS = 2_500L
         const val PROMPT_TAIL_MS = 600L
+        /** Cars start recording up to half a second after the stream opens. */
+        const val CAR_MIC_WAIT_MS = 1_000L
+        const val ASSISTANT_READY_MS = 4_000L
         const val ASSISTANT_CHIME_IGNORE_MS = 1_200L
-        const val ASSISTANT_LISTEN_TIMEOUT_MS = 20_000L
-        const val ASSISTANT_POST_REPLY_MS = 3_500L
         const val SPEECH_PAUSE_HOLD_MS = 600L
         const val CALL_MODE_SETTLE_MS = 700L
         const val CALL_POLL_MS = 500L

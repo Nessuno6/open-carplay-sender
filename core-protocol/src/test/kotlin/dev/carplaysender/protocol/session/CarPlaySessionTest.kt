@@ -392,6 +392,40 @@ class CarPlaySessionTest {
     }
 
     @Test
+    fun `a microphone that answers where the sound comes from is heard`() = runBlocking {
+        receiver.micToSoundSource = true
+        receiver.micPayloads = listOf(byteArrayOf(1, 2, 3, 4))
+        val delegate = Delegate()
+        val running = async(Dispatchers.Default) { session(delegate).run("127.0.0.1", receiver.port) }
+        val (_, control) = withTimeout(10_000) { delegate.controlReady.await() }
+        val heard = LinkedBlockingQueue<OpenedAudioPacket>()
+        val voice = control.openAudioStream(
+            AudioStreamRequest(CarPlayAudio.STREAM_MAIN, CarPlayAudio.TYPE_SPEECH, AudioFormatSpec.OPUS_24K_MONO, 240, wantMicrophone = true), heard::add
+        )!!
+        voice.downlink.submitFrame(byteArrayOf(9, 9, 9, 9))
+        assertArrayEquals(byteArrayOf(1, 2, 3, 4), heard.next().payload)
+        assertEquals(0L, voice.uplink!!.invalidPackets)
+        receiver.endSession()
+        withTimeout(5_000) { running.await() }
+    }
+
+    @Test
+    fun `the car is asked for its own screen, and its name and picture are known`() = runBlocking {
+        receiver.oemIcon = byteArrayOf(1, 2, 3)
+        val delegate = Delegate()
+        val running = async(Dispatchers.Default) { session(delegate).run("127.0.0.1", receiver.port) }
+        val (info, control) = withTimeout(10_000) { delegate.controlReady.await() }
+        assertEquals("MINI", info.carLabel)
+        assertArrayEquals(byteArrayOf(1, 2, 3), info.carIcon)
+        receiver.commands.clear()
+        control.showCarScreen()
+        val sent = generateSequence { receiver.commands.next() }.first { it.string("type") == "requestUI" }
+        assertEquals(setOf("type"), sent.entries.keys)
+        receiver.endSession()
+        withTimeout(5_000) { running.await() }
+    }
+
+    @Test
     fun `a car with one main channel takes speech once the music is closed`() = runBlocking {
         receiver.oneMainStream = true
         val delegate = Delegate()

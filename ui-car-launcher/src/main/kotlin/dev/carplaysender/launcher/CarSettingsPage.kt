@@ -65,6 +65,11 @@ internal fun CarSettingsPage(host: CarLauncherHost, catalog: AppCatalog?) {
                     preferences.update { it.copy(assistantOverApps = !it.assistantOverApps) }
                 }
             }
+            item(key = "keyboard") {
+                Options("Keyboard", CarKeyboard.entries.map { it to it.label }, settings.keyboard, hint = settings.keyboard.about) { keyboard ->
+                    preferences.update { it.copy(keyboard = keyboard) }
+                }
+            }
             item(key = "combos") {
                 Column(Modifier.clip(Style.shapes.card).background(CarColors.Card)) {
                     ListRow("App combinations", summary = "Choose which apps open together in the phone app, under Settings", showDivider = false)

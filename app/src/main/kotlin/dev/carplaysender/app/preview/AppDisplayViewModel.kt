@@ -102,8 +102,8 @@ class AppDisplayViewModel(private val app: Application) : AndroidViewModel(app) 
 
     fun turnKnob(delta: Int) { screen?.onHidEvent(HidInputEvent.RotaryKnob(delta)) }
 
-    fun nudge(left: Boolean) {
-        screen?.onHidEvent(HidInputEvent.Dpad(up = false, down = false, left = left, right = !left))
+    fun nudge(up: Boolean = false, down: Boolean = false, left: Boolean = false, right: Boolean = false) {
+        screen?.onHidEvent(HidInputEvent.Dpad(up, down, left, right))
         screen?.onHidEvent(HidInputEvent.Dpad(up = false, down = false, left = false, right = false))
     }
 

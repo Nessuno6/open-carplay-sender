@@ -397,7 +397,9 @@ If the car gave a `controlPort`, the app also sends it a 20-byte timing packet o
 
 ### Microphone
 
-The car sends microphone packets to the port the phone named. They come from a random port, so they are recognised by the car's address and by decrypting correctly. Some receivers start recording only after the first packet from the phone, so the app starts sending a very quiet signal at once.
+The car sends microphone packets to the port the phone named. The app uses one port for both directions, like an iPhone, so a car that answers where the sound comes from is heard too. Packets are recognised by the car's address and by decrypting correctly, not by their source port. Some receivers start recording only after the first packet from the phone, so the app starts sending a very quiet signal at once. Speech asks for Opus at 24 kHz first, as an iPhone does for Siri.
+
+If no packet arrives within a second, the assistant gets the phone's own microphone instead. A Mini (EntryEVO) opened the speech stream at 48 kHz in four of four tries, but no usable microphone packet arrived while the app used two ports. Whether one port or 24 kHz changes that is **not known yet**.
 
 Status: **Tested** for AAC-LC media, Opus prompts and the assistant with microphone. Internet calls are implemented, but the repository has no record of a test. [car-audio-research.md](car-audio-research.md) has the detailed notes and sources.
 
@@ -421,6 +423,7 @@ Commands are `POST /command` with a plist `{type, params}`. The phone sends them
 | `modesChanged` | Who owns the screen and sound now, and whether there is speech or a call |
 | `iAPSendMessage` | iAP2 data |
 | `duckAudio` / `unduckAudio` | Lower or restore the car's own sound: `durationMs`, `volume` in dB. Implemented, but the app does not use them yet |
+| `requestUI` | No `params`. Asks the car to show its own screen; CarPlay and its sound go on. The app's button for it shows `oemIconLabel` and `oemIcon` from `/info`. When the user returns, the car sends `requestUI` or `changeModes`. **Not tested in a car** |
 
 ### Ownership
 
@@ -511,7 +514,7 @@ These are the places where BMW and Mini head units (NBT Evo, EntryNav2, EntryEVO
 - It can open a different iAP2 link first, for media. That one names itself "BMW Group Infotainment System" and lists neither `0x5702` nor `0x5703`. The car closed it after four seconds and then opened the CarPlay link.
 - Before it ends a session, it takes the screen with `changeModes` and stops its iAP2 updates.
 
-The assistant through the car's microphone and input in the car are not confirmed yet.
+The assistant through the car's microphone and going back to the car's own screen are not confirmed yet.
 
 | Behaviour | What the app does |
 |---|---|

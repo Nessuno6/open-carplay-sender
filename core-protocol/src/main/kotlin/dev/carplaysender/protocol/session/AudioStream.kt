@@ -1,6 +1,7 @@
 package dev.carplaysender.protocol.session
 
 import dev.carplaysender.protocol.api.DatagramTransport
+import dev.carplaysender.protocol.api.ReceivedDatagram
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import java.io.IOException
@@ -96,19 +97,22 @@ class AudioDownlinkStream(
 
 /**
  * Receives and decrypts car microphone RTP packets sent by the head unit to the phone's UDP port.
- * Accepts packets from [peerHost] regardless of source port, as head units transmit from an
- * ephemeral socket rather than their advertised dataPort.
+ * Accepts packets from [peerHost] regardless of source port, as some head units transmit from an
+ * ephemeral socket rather than their advertised dataPort. [transport] is the socket the stream's sound
+ * is sent from, as on an iPhone, so a car that answers the sender instead of the named port is heard too.
  */
 class AudioUplinkStream(
     private val transport: DatagramTransport,
     private val peerHost: String,
     private val key: ByteArray,
     val format: AudioFormatSpec,
+    private val log: (String) -> Unit = {},
     private val onFrame: (OpenedAudioPacket) -> Unit
 ) {
     val localPort: Int get() = transport.localPort
 
     @Volatile var receivedPackets = 0L; private set
+    /** Arrived, but from elsewhere, too short or not readable with this stream's key. */
     @Volatile var invalidPackets = 0L; private set
 
     suspend fun run() {
@@ -116,25 +120,29 @@ class AudioUplinkStream(
         try {
             while (true) {
                 val packet = transport.receive(buffer)
-                if (packet.host != peerHost) continue
-                if (packet.length < AudioPacketCodec.OVERHEAD_BYTES) {
-                    invalidPackets++
-                    continue
-                }
-                val opened = try {
+                val opened = if (packet.host != peerHost) null else try {
                     AudioPacketCodec.open(key, buffer, packet.length)
                 } catch (_: IllegalArgumentException) {
-                    invalidPackets++
+                    null
+                }
+                if (opened == null) {
+                    if (invalidPackets++ == 0L) log(describe(buffer, packet))
                     continue
                 }
+                if (receivedPackets == 0L) log("First microphone packet: ${opened.payload.size} B from port ${packet.port}")
                 receivedPackets++
                 onFrame(opened)
             }
         } catch (_: IOException) {
             // Socket closed on stream teardown.
-        } finally {
-            runCatching { transport.close() }
         }
+    }
+
+    /** Only the clear header, never the sound. */
+    private fun describe(buffer: ByteArray, packet: ReceivedDatagram): String {
+        val header = buffer.take(minOf(packet.length, AudioPacketCodec.RTP_HEADER_BYTES)).joinToString("") { "%02x".format(it) }
+        val from = if (packet.host == peerHost) "port ${packet.port}" else "another device"
+        return "Unusable microphone packet from $from: ${packet.length} B, header $header"
     }
 
     fun close() {
