@@ -98,7 +98,24 @@ private fun AppDisplayScreen(model: AppDisplayViewModel, onBack: () -> Unit) {
             return@Column
         }
         if (shizuku !is ShizukuState.Ready) {
-            ShizukuSetup(shizuku, model::requestPermission)
+            val context = LocalContext.current
+            ShizukuSetup(
+                state = shizuku,
+                onAllow = model::requestPermission,
+                onOpenShizuku = {
+                    val launch = context.packageManager.getLaunchIntentForPackage(dev.carplaysender.shizuku.ShizukuAccess.SHIZUKU_PACKAGE)
+                    if (launch != null) {
+                        context.startActivity(launch)
+                    } else {
+                        context.startActivity(
+                            android.content.Intent(
+                                android.content.Intent.ACTION_VIEW,
+                                android.net.Uri.parse(dev.carplaysender.shizuku.ShizukuAccess.SHIZUKU_DOWNLOAD_URL)
+                            )
+                        )
+                    }
+                }
+            )
             return@Column
         }
         BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -118,18 +135,31 @@ private fun AppDisplayScreen(model: AppDisplayViewModel, onBack: () -> Unit) {
 }
 
 @Composable
-private fun ShizukuSetup(state: ShizukuState, onAllow: () -> Unit) {
+private fun ShizukuSetup(state: ShizukuState, onAllow: () -> Unit, onOpenShizuku: () -> Unit) {
     val (title, summary) = when (state) {
-        ShizukuState.NotRunning -> "Shizuku isn't running" to "Open the Shizuku app and start it, then come back. The car dashboard still works without it."
+        ShizukuState.NotInstalled -> "Shizuku is required" to "Install and start the Shizuku app so CarPlay Sender can run your apps on the car screen."
+        ShizukuState.NotRunning -> "Shizuku isn't running" to "Open the Shizuku app and start it, then come back here."
         ShizukuState.NeedsPermission -> "Allow access to Shizuku" to "It lets this app open other apps on a separate screen and pass on the car's touches."
-        ShizukuState.Denied -> "Shizuku access was denied" to "You can allow it for CarPlay Sender in the Shizuku app."
+        ShizukuState.Denied -> "Shizuku access was denied" to "Allow CarPlay Sender in the Shizuku app under Authorized applications."
         else -> "Connecting to Shizuku" to "This takes a moment."
+    }
+    val actionLabel = when (state) {
+        ShizukuState.NotInstalled -> "Get Shizuku"
+        ShizukuState.NotRunning, ShizukuState.Denied -> "Open Shizuku"
+        ShizukuState.NeedsPermission -> "Allow Shizuku"
+        else -> null
     }
     Column(Modifier.padding(horizontal = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         OneUiCardGroup {
             OneUiListRow(title, summary = summary, showDivider = false)
-            if (state == ShizukuState.NeedsPermission) {
-                Box(Modifier.fillMaxWidth().padding(16.dp)) { OneUiCapsuleButton("Continue", Modifier.fillMaxWidth(), onClick = onAllow) }
+            if (actionLabel != null) {
+                Box(Modifier.fillMaxWidth().padding(16.dp)) {
+                    OneUiCapsuleButton(
+                        actionLabel,
+                        Modifier.fillMaxWidth(),
+                        onClick = if (state == ShizukuState.NeedsPermission) onAllow else onOpenShizuku
+                    )
+                }
             }
         }
     }

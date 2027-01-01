@@ -72,6 +72,7 @@ import dev.carplaysender.dashboard.oneui.recoilClickable
 import dev.carplaysender.protocol.api.DiscoveredReceiver
 import dev.carplaysender.protocol.api.ProtocolLogEntry
 import dev.carplaysender.protocol.api.SessionStage
+import dev.carplaysender.shizuku.ShizukuState
 import dev.carplaysender.transport.LastConnectedVehicle
 import dev.chrisbanes.haze.HazeState
 import kotlinx.coroutines.launch
@@ -96,6 +97,10 @@ fun SenderScreen(
     listenOnlyBluetooth: Boolean,
     phoneBluetoothAddress: String?,
     updateState: UpdateUiState,
+    shizukuState: ShizukuState,
+    onRequestShizuku: () -> Unit,
+    onOpenShizukuApp: () -> Unit,
+    onRecheckShizuku: () -> Unit,
     onGrant: () -> Unit,
     onConnect: (Target) -> Unit,
     onPairNewCar: () -> Unit,
@@ -144,7 +149,7 @@ fun SenderScreen(
             label = "Settings",
             icon = painterResource(R.drawable.oui_tw_ic_ab_setting_mtrl),
             iconMotion = OneUiNavIconMotion.Rotate,
-            badgeDot = updateState.available != null,
+            badgeDot = updateState.available != null || shizukuState !is ShizukuState.Ready,
         ),
     )
 
@@ -193,6 +198,13 @@ fun SenderScreen(
     }
 
     fun LazyListScope.lastVehicleTabContent() {
+        if (shizukuState !is ShizukuState.Ready) {
+            item(key = "last-shizuku") {
+                Box(Modifier.padding(bottom = 10.dp)) {
+                    ShizukuBannerCard(shizukuState, onRequestShizuku, onOpenShizukuApp, onRecheckShizuku)
+                }
+            }
+        }
         if (target != null) {
             item(key = "session") { SessionCard(stage, target, showing, onStop) }
             if (updateState.available != null) {
@@ -256,6 +268,13 @@ fun SenderScreen(
     }
 
     fun LazyListScope.carsTabContent() {
+        if (shizukuState !is ShizukuState.Ready) {
+            item(key = "cars-shizuku") {
+                Box(Modifier.padding(bottom = 10.dp)) {
+                    ShizukuBannerCard(shizukuState, onRequestShizuku, onOpenShizukuApp, onRecheckShizuku)
+                }
+            }
+        }
         if (target != null) {
             item(key = "cars-session") { SessionCard(stage, target, showing, onStop) }
         } else if (stage is SessionStage.Error) {
@@ -274,6 +293,10 @@ fun SenderScreen(
     }
 
     fun LazyListScope.settingsTabContent(includeLog: Boolean) {
+        item(key = "settings-shizuku") {
+            OneUiSectionLabel("Shizuku")
+            ShizukuSettingsCard(shizukuState, onRequestShizuku, onOpenShizukuApp, onRecheckShizuku)
+        }
         item(key = "settings-connection") {
             OneUiSectionLabel("Connection")
             OneUiCardGroup {
@@ -597,6 +620,122 @@ private fun LastVehicleCard(vehicle: LastConnectedVehicle, onReconnect: () -> Un
         }
     }
 }
+
+@Composable
+private fun ShizukuBannerCard(
+    state: ShizukuState,
+    onRequestShizuku: () -> Unit,
+    onOpenShizukuApp: () -> Unit,
+    onRecheckShizuku: () -> Unit
+) {
+    val (title, summary, buttonLabel, onAction) = when (state) {
+        ShizukuState.NotInstalled -> Quad(
+            "Shizuku is required",
+            "Install and start Shizuku so CarPlay Sender can run your apps on the car screen.",
+            "Get Shizuku",
+            onOpenShizukuApp
+        )
+        ShizukuState.NotRunning -> Quad(
+            "Start Shizuku",
+            "Shizuku isn't running right now. Start it in the Shizuku app, then return here.",
+            "Open Shizuku",
+            onOpenShizukuApp
+        )
+        ShizukuState.NeedsPermission -> Quad(
+            "Allow Shizuku access",
+            "Grant permanent Shizuku access so your car launcher and apps are always ready.",
+            "Allow Shizuku",
+            onRequestShizuku
+        )
+        ShizukuState.Denied -> Quad(
+            "Shizuku access denied",
+            "Enable CarPlay Sender in the Shizuku app under Authorized applications.",
+            "Open Shizuku",
+            onOpenShizukuApp
+        )
+        ShizukuState.Connecting -> Quad(
+            "Connecting to Shizuku",
+            "Starting the car display service…",
+            null,
+            onRecheckShizuku
+        )
+        is ShizukuState.Ready -> return
+    }
+    OneUiCardGroup {
+        OneUiListRow(
+            title = title,
+            summary = summary,
+            leadingIcon = painterResource(R.drawable.oui_ic_info),
+            leadingCircleColor = OneUi.colors.accent,
+            showDivider = false,
+            onClick = if (buttonLabel == null) onAction else null
+        )
+        if (state == ShizukuState.Connecting) {
+            LinearProgressIndicator(
+                modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, bottom = 16.dp),
+                color = OneUi.colors.accent
+            )
+        } else if (buttonLabel != null) {
+            Box(Modifier.fillMaxWidth().padding(16.dp)) {
+                OneUiCapsuleButton(buttonLabel, Modifier.fillMaxWidth(), onClick = onAction)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ShizukuSettingsCard(
+    state: ShizukuState,
+    onRequestShizuku: () -> Unit,
+    onOpenShizukuApp: () -> Unit,
+    onRecheckShizuku: () -> Unit
+) {
+    val (value, summary, onClick) = when (state) {
+        is ShizukuState.Ready -> Triple(
+            "Connected",
+            "Always on · Car launcher, apps, and Bluetooth address ready",
+            onRecheckShizuku
+        )
+        ShizukuState.Connecting -> Triple(
+            "Connecting…",
+            "Starting the car display service",
+            onRecheckShizuku
+        )
+        ShizukuState.NeedsPermission -> Triple(
+            "Permission required",
+            "Tap to allow CarPlay Sender to use Shizuku",
+            onRequestShizuku
+        )
+        ShizukuState.Denied -> Triple(
+            "Denied",
+            "Tap to open Shizuku and enable CarPlay Sender",
+            onOpenShizukuApp
+        )
+        ShizukuState.NotRunning -> Triple(
+            "Not running",
+            "Tap to open Shizuku and start the service",
+            onOpenShizukuApp
+        )
+        ShizukuState.NotInstalled -> Triple(
+            "Not installed",
+            "Tap to get Shizuku for the full car app launcher",
+            onOpenShizukuApp
+        )
+    }
+    OneUiCardGroup {
+        OneUiListRow(
+            title = "Shizuku service",
+            value = value,
+            summary = summary,
+            leadingIcon = painterResource(R.drawable.oui_ic_info),
+            leadingCircleColor = OneUi.colors.accent,
+            showDivider = false,
+            onClick = onClick
+        )
+    }
+}
+
+private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
 
 @Composable
 private fun AppDisplayRow(onClick: () -> Unit, showDivider: Boolean) = OneUiListRow(

@@ -39,8 +39,10 @@ import dev.carplaysender.transport.ScreenEncoder
 import dev.carplaysender.transport.SenderStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -99,6 +101,29 @@ class SenderController(
         android.util.Log.i(TAG, "${entry.layer} ${entry.direction} ${entry.summary}")
         diagnostics?.appendEntry(entry)
         _log.update { (it + entry).takeLast(MAX_LOG) }
+    }
+
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /**
+     * Watches Shizuku readiness from app startup so the phone's real hardware Bluetooth MAC is
+     * auto-populated as soon as Shizuku is ready, even before the first car connection.
+     */
+    fun observeShizukuBluetoothAddress() {
+        appScope.launch {
+            shizuku.state.collect { state ->
+                if (state is ShizukuState.Ready && store.phoneBluetoothAddress == null) {
+                    val mac = runCatching {
+                        SenderStore.normalizeBluetoothMac(state.service.bluetoothAddress())
+                    }.getOrNull()
+                    if (mac != null) {
+                        store.phoneBluetoothAddress = mac
+                        _phoneBluetoothAddress.value = mac
+                        protocolLog.info("BT", "Auto-detected phone Bluetooth address via Shizuku: $mac")
+                    }
+                }
+            }
+        }
     }
 
     fun clearLogs() {
@@ -272,9 +297,11 @@ class SenderController(
 
     private suspend fun bootstrapAndSession(unitName: String, btAddress: String, link: ByteStreamTransport) {
         val network = CarNetwork(context, protocolLog)
-        // Keep Shizuku bound across the whole Bluetooth -> Wi-Fi -> CarPlay lifecycle so
-        // CarDisplayService is already warm when video starts (no open -> close -> reopen thrash).
-        withContext(NonCancellable + Dispatchers.Main) { shizuku.open() }
+        // Ensure Shizuku is awake/rechecked across the whole Bluetooth -> Wi-Fi -> CarPlay lifecycle.
+        withContext(NonCancellable + Dispatchers.Main) {
+            shizuku.open()
+            shizuku.recheck()
+        }
         try {
             _stage.value = SessionStage.BluetoothIap2("Setting up with $unitName")
             val bootstrap = Iap2Bootstrap(link, store.identity.id, protocolLog)
@@ -550,7 +577,10 @@ class SenderController(
 
         suspend fun followShizuku() {
             // Not cancellable, because an open that is cut off here would never be closed.
-            withContext(NonCancellable + Dispatchers.Main) { shizuku.open() }
+            withContext(NonCancellable + Dispatchers.Main) {
+                shizuku.open()
+                shizuku.recheck()
+            }
             try {
                 val config = display.await()
                 shizuku.state.collectLatest { state ->

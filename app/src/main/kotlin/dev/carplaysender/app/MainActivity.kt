@@ -9,6 +9,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
@@ -29,6 +30,8 @@ import dev.carplaysender.app.preview.AppDisplayActivity
 import dev.carplaysender.app.update.UpdateUiState
 import dev.carplaysender.dashboard.oneui.OneUiTheme
 import dev.carplaysender.protocol.api.DiscoveredReceiver
+import dev.carplaysender.shizuku.ShizukuAccess
+import dev.carplaysender.shizuku.ShizukuState
 import dev.carplaysender.transport.BluetoothBootstrapLink
 import dev.carplaysender.transport.NsdReceiverDiscovery
 import kotlinx.coroutines.launch
@@ -38,9 +41,11 @@ data class PairedDevice(val name: String, val address: String, val isHeadUnit: B
 class MainActivity : ComponentActivity() {
     private val diagnostics by lazy { (application as SenderApp).diagnostics }
     private val controller by lazy { (application as SenderApp).controller }
+    private val shizuku by lazy { (application as SenderApp).shizuku }
     private val updater by lazy { (application as SenderApp).updater }
     private var paired by mutableStateOf<List<PairedDevice>?>(null)
     private val receivers = mutableStateListOf<DiscoveredReceiver>()
+    private var promptedShizukuThisLaunch = false
 
     private val permissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { loadPaired() }
     private val pairPermissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { granted ->
@@ -53,6 +58,17 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         updater.checkIfDue()
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                shizuku.recheck()
+                shizuku.state.collect { state ->
+                    if (state == ShizukuState.NeedsPermission && !promptedShizukuThisLaunch) {
+                        promptedShizukuThisLaunch = true
+                        shizuku.requestPermission()
+                    }
+                }
+            }
+        }
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.RESUMED) {
                 loadPaired()
@@ -73,6 +89,7 @@ class MainActivity : ComponentActivity() {
                 val phoneBluetoothAddress by controller.phoneBluetoothAddress.collectAsStateWithLifecycle()
                 val lastVehicle by controller.lastVehicle.collectAsStateWithLifecycle()
                 val updateState by updater.state.collectAsStateWithLifecycle()
+                val shizukuState by shizuku.state.collectAsStateWithLifecycle()
                 val lastCrashSummary by diagnostics.lastCrashSummary.collectAsStateWithLifecycle()
                 SenderScreen(
                     stage = stage,
@@ -86,6 +103,10 @@ class MainActivity : ComponentActivity() {
                     listenOnlyBluetooth = listenOnlyBluetooth,
                     phoneBluetoothAddress = phoneBluetoothAddress,
                     updateState = updateState,
+                    shizukuState = shizukuState,
+                    onRequestShizuku = { shizuku.requestPermission() },
+                    onOpenShizukuApp = ::openShizukuApp,
+                    onRecheckShizuku = { shizuku.recheck() },
                     onGrant = { permissions.launch(REQUIRED + OPTIONAL) },
                     onConnect = { SenderService.start(this, it) },
                     onPairNewCar = ::startPairNewCar,
@@ -124,6 +145,19 @@ class MainActivity : ComponentActivity() {
                         Toast.makeText(this, "Saved logs cleared", Toast.LENGTH_SHORT).show()
                     }
                 )
+            }
+        }
+    }
+
+    private fun openShizukuApp() {
+        val launch = packageManager.getLaunchIntentForPackage(ShizukuAccess.SHIZUKU_PACKAGE)
+        if (launch != null) {
+            startActivity(launch)
+        } else {
+            runCatching {
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(ShizukuAccess.SHIZUKU_DOWNLOAD_URL)))
+            }.onFailure {
+                Toast.makeText(this, "Install Shizuku from shizuku.rikka.app", Toast.LENGTH_LONG).show()
             }
         }
     }

@@ -14,6 +14,10 @@ class SenderApp : Application() {
         super.onCreate()
         diagnostics.installCrashHandler()
         diagnostics.recordAppStart()
+        // Keep Shizuku binder listeners and CarDisplayService connected for the app's lifetime
+        // so the launcher, virtual display, and Bluetooth MAC are always ready before connecting.
+        shizuku.open()
+        controller.observeShizukuBluetoothAddress()
         updater.schedulePeriodicChecks()
     }
 }
