@@ -53,6 +53,7 @@ Findings from the proof of concept on a Galaxy S25 Ultra (Android 17, One UI 9):
 - The keyboard opens on the phone unless the display's IME policy is set to *local*. With it, the keyboard follows whichever display was touched last.
 - Apps keep running on the car display while the phone is on another app, locked, or asleep. Car touches do not wake the phone.
 - An app can be given exact window bounds (freeform), including beside a sidebar, without a title bar.
+- That holds for Samsung only. Android's own window manager draws a title bar on every freeform window if the phone has no desktop mode (`CaptionWindowDecorViewModel`, such as on a Pixel 7a), and after `resizeTask` or a relaunch at new bounds it leaves the window's picture where it was. So on other phones `CarDisplayService` uses multi-window mode, the one of split screen, and moves windows with a transition.
 - Turning the knob moves focus inside apps that support keyboard focus (checked in Spotify).
 - Density has to scale with resolution. 160 to 240 dpi suits a 720-pixel-tall screen; `ShizukuDisplaySource.densityFor` scales that up for sharper ones.
 - Apps that mark their windows secure (banking, DRM video) show black. This is enforced by Android and is not worked around.

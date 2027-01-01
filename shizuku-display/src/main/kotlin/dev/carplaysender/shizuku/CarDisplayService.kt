@@ -143,9 +143,12 @@ class CarDisplayService(private val base: Context) : ICarDisplayService.Stub() {
     override fun launch(displayId: Int, packageName: String, className: String?, dataUri: String?, bounds: Rect?): Int = reporting("launch") {
         checkNotNull(find(displayId)) { "The car display is gone" }
         val options = ActivityOptions.makeBasic().setLaunchDisplayId(displayId)
-        if (bounds != null) {
+        // Our own windows share a package, so for those the activity has to match too.
+        fun window() = findTask(displayId, packageName, className.takeIf { packageName == base.packageName })
+        // One that is open already comes to the front first and moves then, so that its picture moves along.
+        if (bounds != null && (picturesFollow || window() == null)) {
             options.setLaunchBounds(bounds)
-            ActivityOptions::class.java.getMethod("setLaunchWindowingMode", Int::class.java).invoke(options, WINDOWING_MODE_FREEFORM)
+            ActivityOptions::class.java.getMethod("setLaunchWindowingMode", Int::class.java).invoke(options, windowMode)
         }
         val intent = if (dataUri != null) {
             Intent(Intent.ACTION_VIEW, Uri.parse(dataUri)).setPackage(packageName)
@@ -158,11 +161,10 @@ class CarDisplayService(private val base: Context) : ICarDisplayService.Stub() {
         // An app that was already open comes to the front at its old size, and Android moves a new
         // window a little when it would start in the corner of another one.
         if (bounds != null && result >= 0) {
-            // Our own windows share a package, so for those the activity has to match too.
-            findTask(displayId, packageName, className.takeIf { packageName == base.packageName })?.let {
+            window()?.let {
+                place(it, bounds)
                 // Without freeform windows our own would cover each other; the dashboard is better then.
-                check(packageName != base.packageName || isFreeform(it)) { "This phone has no freeform windows" }
-                resizeTask(it.taskId, bounds)
+                check(packageName != base.packageName || !picturesFollow || hasOwnPlace(it)) { "This phone has no freeform windows" }
             }
         }
         result.also { ServiceLog.i(TAG, "Launched $packageName on $displayId at ${bounds ?: "full screen"}: $it") }
@@ -245,7 +247,7 @@ class CarDisplayService(private val base: Context) : ICarDisplayService.Stub() {
     override fun fillPhone(taskId: Int): Unit = reporting("fillPhone") {
         carTasks -= taskId
         val task = tasks(Display.DEFAULT_DISPLAY, visibleOnly = false, limit = MAX_PHONE_TASKS).firstOrNull { it.taskId == taskId }
-        if (task != null && isFreeform(task)) {
+        if (task != null && hasOwnPlace(task)) {
             changeWindows(listOf(WindowChange(task, WINDOWING_MODE_UNDEFINED, Rect(), toTop = false))) // as the phone's screen has it
             ServiceLog.i(TAG, "Made task $taskId full screen on the phone")
         }
@@ -291,8 +293,9 @@ class CarDisplayService(private val base: Context) : ICarDisplayService.Stub() {
     private fun boundsOf(task: ActivityManager.RunningTaskInfo): Rect =
         windowConfiguration(task).let { Rect(it.javaClass.getMethod("getBounds").invoke(it) as Rect) }
 
-    private fun isFreeform(task: ActivityManager.RunningTaskInfo): Boolean =
-        windowConfiguration(task).let { it.javaClass.getMethod("getWindowingMode").invoke(it) == WINDOWING_MODE_FREEFORM }
+    /** Whether the window has a place of its own instead of the whole display. */
+    private fun hasOwnPlace(task: ActivityManager.RunningTaskInfo): Boolean =
+        windowConfiguration(task).let { it.javaClass.getMethod("getWindowingMode").invoke(it) == windowMode }
 
     /** What the task is, whatever it shows right now. */
     private val ActivityManager.RunningTaskInfo.component: ComponentName? get() = baseActivity ?: topActivity
@@ -301,22 +304,44 @@ class CarDisplayService(private val base: Context) : ICarDisplayService.Stub() {
         it.component?.packageName == packageName && (className == null || it.component?.className == className)
     }
 
+    /**
+     * Samsung's window manager moves a window's picture along when its bounds change. Google's leaves it where
+     * the window was, out of sight behind another one, unless it is asked to move the window itself.
+     */
+    private val picturesFollow = Build.MANUFACTURER.equals("samsung", ignoreCase = true)
+
+    /**
+     * The kind of window that may have any size. Google's window manager draws a title bar on every freeform
+     * one if the phone has no desktop mode, such as a Pixel 7a, but none on those that split screen is made of.
+     */
+    private val windowMode = if (picturesFollow) WINDOWING_MODE_FREEFORM else WINDOWING_MODE_MULTI_WINDOW
+
+    private fun place(task: ActivityManager.RunningTaskInfo, bounds: Rect) {
+        if (picturesFollow) return resizeTask(task.taskId, bounds)
+        if (boundsOf(task) == bounds && hasOwnPlace(task)) return
+        try {
+            changeWindows(listOf(WindowChange(task, windowMode, bounds, toTop = false)), animated = true)
+        } catch (e: NoSuchMethodException) {
+            resizeTask(task.taskId, bounds)
+        }
+    }
+
     private fun resizeTask(taskId: Int, bounds: Rect) {
         taskManager.javaClass.getMethod("resizeTask", Int::class.java, Rect::class.java).invoke(taskManager, taskId, bounds)
     }
 
     override fun resize(displayId: Int, taskId: Int, bounds: Rect): Boolean = reporting("resize") {
         checkNotNull(find(displayId)) { "The car display is gone" }
-        if (tasks(displayId).none { it.taskId == taskId }) return@reporting false
-        resizeTask(taskId, bounds)
+        val task = tasks(displayId).firstOrNull { it.taskId == taskId } ?: return@reporting false
+        place(task, bounds)
         true
     }
 
     override fun raiseAndResize(displayId: Int, taskId: Int, bounds: Rect): Boolean = reporting("raiseAndResize") {
         checkNotNull(find(displayId)) { "The car display is gone" }
-        if (tasks(displayId).none { it.taskId == taskId }) return@reporting false
+        val task = tasks(displayId).firstOrNull { it.taskId == taskId } ?: return@reporting false
         raise(taskId)
-        resizeTask(taskId, bounds)
+        place(task, bounds)
         true
     }
 
@@ -498,7 +523,7 @@ class CarDisplayService(private val base: Context) : ICarDisplayService.Stub() {
      * their own above full-screen ones, so nothing less brings such a window to the front.
      */
     private fun floatInFront(task: ActivityManager.RunningTaskInfo, bounds: Rect) =
-        changeWindows(listOf(WindowChange(task, WINDOWING_MODE_FREEFORM, bounds, toTop = true)))
+        changeWindows(listOf(WindowChange(task, windowMode, bounds, toTop = true)))
 
     /** A null [mode] stays as it is. */
     private class WindowChange(val task: ActivityManager.RunningTaskInfo, val mode: Int?, val bounds: Rect, val toTop: Boolean)
@@ -658,6 +683,7 @@ class CarDisplayService(private val base: Context) : ICarDisplayService.Stub() {
         const val TRANSIT_CHANGE = 6
         const val WINDOWING_MODE_UNDEFINED = 0
         const val WINDOWING_MODE_FREEFORM = 5
+        const val WINDOWING_MODE_MULTI_WINDOW = 6
         const val INJECT_ASYNC = 0
         const val MAX_TASKS = 16
         /** An app the user left open hours ago still counts. */
