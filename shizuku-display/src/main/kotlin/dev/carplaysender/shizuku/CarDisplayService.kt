@@ -368,8 +368,8 @@ class CarDisplayService(private val base: Context) : ICarDisplayService.Stub() {
         playerWatch.start()
         when {
             action.isNotEmpty() -> startOtherAssistant(displayId, ComponentName(packageName, className), action, listener, bounds)
-            screenshot -> startAssistant(displayId, packageName, className, bounds)
-            else -> assistScreenshot.without { startAssistant(displayId, packageName, className, bounds) }
+            screenshot -> startAssistant(displayId, packageName, className, listener, bounds)
+            else -> assistScreenshot.without { startAssistant(displayId, packageName, className, listener, bounds) }
         }
     }
 
@@ -409,7 +409,7 @@ class CarDisplayService(private val base: Context) : ICarDisplayService.Stub() {
         }
     }
 
-    private fun startAssistant(displayId: Int, packageName: String, className: String, bounds: Rect): Boolean {
+    private fun startAssistant(displayId: Int, packageName: String, className: String, listener: String, bounds: Rect): Boolean {
         val token = Binder.clearCallingIdentity()
         try {
             val already = tasks(Display.DEFAULT_DISPLAY).filter { it.topActivity?.packageName == packageName }.map { it.taskId }
@@ -420,33 +420,52 @@ class CarDisplayService(private val base: Context) : ICarDisplayService.Stub() {
                     ActivityOptions.makeBasic().setLaunchDisplayId(Display.DEFAULT_DISPLAY).toBundle()
                 ) >= 0)
             if (!launched) return false
-            val move = Class.forName("android.app.IActivityTaskManager").getMethod("moveRootTaskToDisplay", Int::class.java, Int::class.java)
-            repeat(ASSISTANT_CHECKS) {
-                Thread.sleep(ASSISTANT_CHECK_MS)
-                val phoneTasks = tasks(Display.DEFAULT_DISPLAY)
-                val onPhone = phoneTasks.firstOrNull {
-                    it.component?.packageName == packageName && it.component?.className != className && it.taskId !in already
-                } ?: phoneTasks.firstOrNull()?.takeIf {
-                    it.component?.packageName == packageName && it.component?.className != className &&
-                        it.component?.className?.contains("Floaty", ignoreCase = true) == true
-                }
-                if (onPhone != null) {
-                    move.invoke(taskService(), onPhone.taskId, displayId)
-                    floatInFront(onPhone, bounds)
-                    return true
-                }
-                val onCar = findTask(displayId, packageName, null)
-                // The activity started above only hands over to the assistant's real window.
-                if (onCar != null && onCar.component?.className != className) {
-                    floatInFront(onCar, bounds)
-                    return true
-                }
+            if (showOnCar(displayId, packageName, className, bounds, already)) {
+                ServiceLog.i(TAG, "$packageName opened a window")
+                return true
             }
             // VoiceInteractionSession can listen and reply without creating a separate Activity task.
-            return systemAssist
+            val listens = isListening(listener)
+            ServiceLog.i(TAG, "$packageName opened no window, listens: $listens")
+            if (listens || !systemAssist) return systemAssist
+            // Android says the request went out, but nothing came of it. Ask the app itself.
+            val again = startActivity(
+                Intent(VOICE_ASSIST).setPackage(packageName).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                ActivityOptions.makeBasic().setLaunchDisplayId(Display.DEFAULT_DISPLAY).toBundle()
+            )
+            val shown = again >= 0 && showOnCar(displayId, packageName, className, bounds, already)
+            ServiceLog.i(TAG, "Asked $packageName directly: $again, window: $shown, listens: ${isListening(listener)}")
+            return true
         } finally {
             Binder.restoreCallingIdentity(token)
         }
+    }
+
+    /** Waits for the assistant's window and puts it on the car display. False if none comes. */
+    private fun showOnCar(displayId: Int, packageName: String, className: String, bounds: Rect, already: List<Int>): Boolean {
+        val move = Class.forName("android.app.IActivityTaskManager").getMethod("moveRootTaskToDisplay", Int::class.java, Int::class.java)
+        repeat(ASSISTANT_CHECKS) {
+            Thread.sleep(ASSISTANT_CHECK_MS)
+            val phoneTasks = tasks(Display.DEFAULT_DISPLAY)
+            val onPhone = phoneTasks.firstOrNull {
+                it.component?.packageName == packageName && it.component?.className != className && it.taskId !in already
+            } ?: phoneTasks.firstOrNull()?.takeIf {
+                it.component?.packageName == packageName && it.component?.className != className &&
+                    it.component?.className?.contains("Floaty", ignoreCase = true) == true
+            }
+            if (onPhone != null) {
+                move.invoke(taskService(), onPhone.taskId, displayId)
+                floatInFront(onPhone, bounds)
+                return true
+            }
+            val onCar = findTask(displayId, packageName, null)
+            // The activity started above only hands over to the assistant's real window.
+            if (onCar != null && onCar.component?.className != className) {
+                floatInFront(onCar, bounds)
+                return true
+            }
+        }
+        return false
     }
 
     /**
@@ -633,6 +652,7 @@ class CarDisplayService(private val base: Context) : ICarDisplayService.Stub() {
 
     private companion object {
         const val TAG = "CarDisplayService"
+        const val VOICE_ASSIST = "android.intent.action.VOICE_ASSIST"
         const val SHELL_PACKAGE = "com.android.shell"
         const val USER_CURRENT = -2
         const val TRANSIT_CHANGE = 6

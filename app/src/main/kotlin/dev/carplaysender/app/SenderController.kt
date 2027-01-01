@@ -645,7 +645,7 @@ class SenderController(
                 rememberVehicle(v.copy(name = resolvedName, connectedAtMs = System.currentTimeMillis()))
             }
             val listener = { Assistants.choose(Assistants.installed(context), CarPreferences.get(context).settings.value.assistant)?.listener }
-            val controller = CarAudioController(context, control, listener) { protocolLog.info("AUDIO", it) }
+            val controller = CarAudioController(context, control, listener, { CarPreferences.get(context).settings.value.assistantHearsCar }) { protocolLog.info("AUDIO", it) }
             audio = controller
             appsService?.let { controller.setService(it) }
             carLink = CarScreenLink(info.carLabel ?: "Car", info.carIcon?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }?.asImageBitmap())

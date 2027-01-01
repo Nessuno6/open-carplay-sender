@@ -5,6 +5,8 @@ import kotlinx.coroutines.currentCoroutineContext
 import dev.carplaysender.protocol.session.RtspStatusException
 import android.content.Context
 import android.media.AudioManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.ParcelFileDescriptor
 import android.os.RemoteException
 import dev.carplaysender.protocol.session.ActiveAudioStream
@@ -49,6 +51,8 @@ class CarAudioController(
     private val control: SessionControl,
     /** The app that records for the assistant, which gets the car's microphone. */
     private val assistantListener: () -> String?,
+    /** False if the user wants assistants to keep the phone's microphone. */
+    private val assistantHearsCar: () -> Boolean,
     private val log: (String) -> Unit
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -335,6 +339,11 @@ class CarAudioController(
         val unusablePackets get() = if (::stream.isInitialized) stream.uplink?.invalidPackets ?: 0 else 0
         @Volatile private var micOut: ParcelFileDescriptor.AutoCloseOutputStream? = null
         private var decoder: AudioFrameDecoder? = null
+        private var level: SoundLevel? = null
+        @Volatile private var firstByte = -1
+
+        /** What the car's microphone heard, for the log. */
+        fun describeMic() = (level?.describe() ?: "no sound") + if (firstByte >= 0) ", packets begin with 0x%02X".format(firstByte) else ""
 
         /**
          * Closes the music first, which shares the car's main channel, and then asks for one format after
@@ -349,7 +358,11 @@ class CarAudioController(
                     choice.type, choice.audioType, choice.format, VOICE_LATENCY_MS, wantMicrophone = mic != null, vocoderRate = rate
                 )
                 val opened = try {
-                    control.openAudioStream(request, mic?.let { decoder -> { packet -> micFrames++; decoder.decode(packet.payload) } })
+                    control.openAudioStream(request, mic?.let { decoder -> { packet ->
+                        micFrames++
+                        packet.payload.firstOrNull()?.let { firstByte = it.toInt() and 0xFF }
+                        decoder.decode(packet.payload)
+                    } })
                 } catch (e: RtspStatusException) {
                     log("The car refused ${choice.describe()}${if (rate != null) " with vocoder" else ""}: ${e.message}")
                     null
@@ -366,7 +379,13 @@ class CarAudioController(
 
         private fun prepareMic(format: AudioFormatSpec): AudioFrameDecoder? = try {
             decoder?.close()
-            AudioFrameDecoder(format) { pcm -> runCatching { micOut?.write(pcm) } }.also { decoder = it }
+            AudioFrameDecoder(format) { pcm ->
+                level?.add(pcm)
+                runCatching { micOut?.write(pcm) }
+            }.also {
+                decoder = it
+                level = SoundLevel(it.outputSampleRate)
+            }
         } catch (e: Exception) {
             log("Could not read the car's microphone: ${e.message}")
             decoder = null
@@ -426,12 +445,13 @@ class CarAudioController(
                     speechMode = CarPlayAudio.SPEECH_RECOGNIZING
                 )
             }
-            log("Assistant audio active (mic=${link.hasMic}, ${fmt.codec}@${fmt.sampleRate}Hz)")
+            log("Assistant audio active (mic=${link.hasMic}, ${fmt.codec}@${fmt.sampleRate}Hz, internet: ${describeInternet()})")
             val keepAlive = AudioFrameEncoder.quietKeepAlivePcm(fmt)
             val openedMs = System.currentTimeMillis()
             var startMs = openedMs
             var turn = AssistantTurn(openedMs)
             val listener = assistantListener()
+            val carMic = assistantHearsCar()
             var lastSpokenMs = 0L
             var audibleRunFrames = 0
             val paceMs = fmt.frameDurationMs.toLong().coerceAtLeast(10L)
@@ -453,8 +473,9 @@ class CarAudioController(
                 }?.let { VoiceChunk(Pcm.slowDown(it.pcm, factor), it.audible) }
                 val now = System.currentTimeMillis()
                 // The assistant waits for this, so that it hears one microphone from its first word on.
-                if (!ready.isCompleted && (link.micFrames > 0 || !link.hasMic || now - openedMs >= CAR_MIC_WAIT_MS)) {
-                    if (link.micFrames > 0) link.useCarMic()
+                if (!ready.isCompleted && (link.micFrames > 0 || !link.hasMic || !carMic || now - openedMs >= CAR_MIC_WAIT_MS)) {
+                    if (!carMic) log("The assistant keeps the phone's microphone, as set")
+                    else if (link.micFrames > 0) link.useCarMic()
                     else if (link.hasMic) log("No usable sound from the car's microphone; using the phone's")
                     startMs = now
                     turn = AssistantTurn(now)
@@ -523,6 +544,7 @@ class CarAudioController(
                 }
             }
             log("Assistant audio ended (reply heard=$hasSpoken, microphone packets=${link.micFrames}, unusable=${link.unusablePackets})")
+            if (link.hasMic) log("The car's microphone heard: ${link.describeMic()}")
         }
     }
 
@@ -640,6 +662,18 @@ class CarAudioController(
             runCatching { control.closeAudioStream(stream) }
         }
     }
+
+    /** What other apps reach the internet through. Assistants stay silent without it, and a car's Wi-Fi often has none. */
+    private fun describeInternet(): String = runCatching {
+        val manager = context.getSystemService(ConnectivityManager::class.java)
+        val network = manager.getNetworkCapabilities(manager.activeNetwork) ?: return@runCatching "none"
+        val way = when {
+            network.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "mobile data"
+            network.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi"
+            else -> "other"
+        }
+        way + if (network.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) ", works" else ", not confirmed"
+    }.getOrDefault("unknown")
 
     private fun resolveAssistantUid(): Int? {
         val pkg = assistantListener() ?: return null

@@ -65,6 +65,11 @@ internal fun CarSettingsPage(host: CarLauncherHost, catalog: AppCatalog?) {
                     preferences.update { it.copy(assistantOverApps = !it.assistantOverApps) }
                 }
             }
+            if (assistants.isNotEmpty()) item(key = "assistant-microphone") {
+                Options("Assistant's microphone", MICROPHONE_CHOICES, settings.assistantHearsCar, hint = MICROPHONE_HINT) { car ->
+                    preferences.update { it.copy(assistantHearsCar = car) }
+                }
+            }
             item(key = "keyboard") {
                 Options("Keyboard", CarKeyboard.entries.map { it to it.label }, settings.keyboard, hint = settings.keyboard.about) { keyboard ->
                     preferences.update { it.copy(keyboard = keyboard) }

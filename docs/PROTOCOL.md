@@ -401,7 +401,7 @@ The car sends microphone packets to the port the phone named. The app uses one p
 
 If no packet can be read within a second, the assistant gets the phone's own microphone instead.
 
-A Mini (EntryEVO) sends 50 packets a second as soon as the stream opens, from its own `dataPort` and with a timestamp and SSRC of 0 in the first one. They **do not open** the usual way. `MicrophoneOpener` therefore also tries other keys, signed parts and nonces, and recognises Opus that is not encrypted. If none fits, the log describes the packets. Which one a Mini uses is **not known yet**.
+A Mini (EntryEVO) sends 50 packets a second as soon as the stream opens, from its own `dataPort` and with a timestamp and SSRC of 0 in the first one. They are encrypted with the usual input key and nonce, but the signed part (the AAD) is the **whole 12-byte header**, not just the timestamp and SSRC. **Confirmed in a Mini F60** with beta.7: every one of more than 2,000 packets opened. `MicrophoneOpener` finds this by itself on the first packet. For other cars it also tries other keys, signed parts and nonces, and recognises Opus that is not encrypted. If none fits, the log describes the packets.
 
 Status: **Tested** for AAC-LC media, Opus prompts and the assistant with microphone. Internet calls are implemented, but the repository has no record of a test. [car-audio-research.md](car-audio-research.md) has the detailed notes and sources.
 
@@ -516,7 +516,7 @@ These are the places where BMW and Mini head units (NBT Evo, EntryNav2, EntryEVO
 - It can open a different iAP2 link first, for media. That one names itself "BMW Group Infotainment System" and lists neither `0x5702` nor `0x5703`. The car closed it after four seconds and then opened the CarPlay link.
 - Before it ends a session, it takes the screen with `changeModes` and stops its iAP2 updates.
 
-The assistant through the car's microphone and going back to the car's own screen are not confirmed yet.
+The car's microphone packets can be read (beta.7), but an assistant understanding them and going back to the car's own screen are not confirmed yet.
 
 | Behaviour | What the app does |
 |---|---|

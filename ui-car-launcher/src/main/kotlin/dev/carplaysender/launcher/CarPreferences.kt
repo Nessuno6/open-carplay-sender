@@ -34,6 +34,8 @@ data class CarSettings(
     val assistant: String? = null,
     /** The assistant floats over the apps and does not see the phone's screen; otherwise it opens in a card. */
     val assistantOverApps: Boolean = true,
+    /** The assistant hears you through the car's microphone; otherwise through the phone's. */
+    val assistantHearsCar: Boolean = true,
     val keyboard: CarKeyboard = CarKeyboard.ON_SCREEN,
     /** The sky behind the greeting. Off until the user wants it, because it needs the phone's position. */
     val weather: Boolean = false,
@@ -41,6 +43,10 @@ data class CarSettings(
     /** Of the car screen and the phone app. */
     val style: AppStyle = AppStyle.default
 )
+
+/** Whose microphone the assistant gets, by [CarSettings.assistantHearsCar]. */
+val MICROPHONE_CHOICES = listOf(true to "The car's", false to "The phone's")
+const val MICROPHONE_HINT = "Choose the phone's if the assistant does not hear you in your car"
 
 val STYLE_CHOICES = listOf(AppStyle.ONE_UI to "One UI", AppStyle.EXPRESSIVE to "M3 Expressive")
 
@@ -60,6 +66,7 @@ class CarPreferences private constructor(private val prefs: SharedPreferences) {
             combos = prefs.getString("combos", null)?.lines()?.mapNotNull(Combo::decode) ?: Combo.DEFAULTS,
             assistant = prefs.getString("assistant", null),
             assistantOverApps = prefs.getBoolean("assistant_over_apps", true),
+            assistantHearsCar = prefs.getBoolean("assistant_hears_car", true),
             keyboard = CarKeyboard.entries.firstOrNull { it.name == prefs.getString("keyboard", null) } ?: CarKeyboard.ON_SCREEN,
             weather = prefs.getBoolean("weather", false),
             look = CarLook.entries.firstOrNull { it.name == prefs.getString("look", null) } ?: CarLook.AUTO,
@@ -76,6 +83,7 @@ class CarPreferences private constructor(private val prefs: SharedPreferences) {
             .putBoolean("messages", next.messages).putBoolean("group_messages", next.groupMessages)
             .putBoolean("message_preview", next.messagePreview).putString("replies", next.replies.joinToString("\n"))
             .putString("combos", next.combos.joinToString("\n") { it.encode() }).putBoolean("assistant_over_apps", next.assistantOverApps)
+            .putBoolean("assistant_hears_car", next.assistantHearsCar)
             .putString("assistant", next.assistant).putString("keyboard", next.keyboard.name).putBoolean("weather", next.weather).putString("look", next.look.name).putString("style", next.style.name).apply()
     }
 

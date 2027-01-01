@@ -374,9 +374,13 @@ fun SenderScreen(
             Spacer(Modifier.height(12.dp))
             WeatherSetting()
         }
-        if (assistants.size > 1) item(key = "settings-assistant") {
+        if (assistants.isNotEmpty()) item(key = "settings-assistant") {
             SectionLabel("Assistant")
-            AssistantCard(assistants)
+            if (assistants.size > 1) {
+                AssistantCard(assistants)
+                Spacer(Modifier.height(12.dp))
+            }
+            AssistantMicrophoneCard()
         }
         item(key = "settings-keyboard") {
             SectionLabel("Keyboard")
