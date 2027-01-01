@@ -68,7 +68,7 @@ The service uses platform methods that are not public API (display constructor, 
 
 ## Car launcher (`ui-car-launcher`)
 
-The sidebar and the content are two activities in two windows that never overlap; apps open in windows with the content's bounds. The launcher only draws and asks: `AppsCarScreen` in `app` implements `CarLauncherHost` and does the work through the Shizuku service. The activities are exported, because the shell starts them, but guarded by a permission that only the system and the shell hold.
+Modelled on Samsung Auto as it looks in DeX. The sidebar, the content and the taskbar are activities in windows that never overlap; apps open in windows with the content's bounds. The launcher only draws and asks: `AppsCarScreen` in `app` implements `CarLauncherHost` and does the work through the Shizuku service. The activities are exported, because the shell starts them, but guarded by a permission that only the system and the shell hold.
 
 In split screen a third window of ours fills the gap between the apps: the handle. While it is dragged it covers both apps and shows their icons; the apps are resized once, on release. It snaps to the middle, keeps each app at 25% or more, and closes an app when dragged to its edge. Tall screens stack the apps.
 
@@ -76,20 +76,20 @@ The assistant button and the car's voice button start the phone's assistant list
 
 The knob turns within a window; nudging it left or right moves between the sidebar and the apps. The car's Home button shows the home page, and pressing Home again while already on the home page toggles focus between the sidebar and the home cards so rotary-only controllers without sideways nudge can reach the sidebar.
 
-Built so far: everything in the table below except signal strength. The brief card shows the date, or the next calendar event if the user allows it.
+The brief card shows the date, or the next calendar event if the user allows it.
 
-Modelled on Samsung Auto. Measured from 1920x1080 screenshots; use fractions, because car screens vary.
+Measured from screenshots; use fractions, because car screens vary.
 
 | Part | Samsung Auto | How we build it |
 |---|---|---|
-| Sidebar | 13% wide, full height: clock, battery and signal, assistant, map, music, settings, home / all-apps toggle. The active app's icon is larger | Our own window at the display's left edge |
+| Sidebar | 13% wide, full height: clock, battery and signal, assistant, map, music, settings, home / all-apps toggle. The active app's icon is larger | Our own window at the display's left edge, drawn as a floating panel. Assistant, map, music and phone, then split screen and all apps / home |
 | Open app | Fills the rest of the screen beside the sidebar | Freeform window at those bounds. Proven with Google Maps: exact fit, no title bar |
 | Home | Map card (about 57% of the content width), brief card and music card stacked beside it, large rounded corners, dark blue gradient | Compose. Music card from the active media session |
-| Map card | Live map with Home / Office shortcuts | On landscape screens the map app itself, in its own window beside the widgets (57% / 43%), so touching a widget never covers the map. Tall screens show a card with shortcuts instead |
+| Map card | Live map with Home / Office shortcuts | On landscape screens the map app itself. Another app's window cannot be given round corners or drawn on, and a window over it would end up behind it at the first touch, so two narrow windows complete the card: a rounded edge above (`MapTopActivity`) and the shortcuts below (`MapBarActivity`). They close themselves with the live map. Tall screens show a card with shortcuts instead |
 | All apps | Five large icons per row, labels below, user-managed list | Compose grid of the user's chosen apps, with as many columns as fit |
 | Settings | Rounded cards, 48dp+ rows, blue switches and sliders | Compose, One UI tokens |
 
-The bottom bar in the screenshots is DeX's taskbar around Samsung Auto, not part of it.
+The bottom bar is DeX's taskbar around Samsung Auto. `TaskbarActivity` recreates it: all apps, the default phone, messages and browser apps, then last app, home and back. It takes no keys, so the knob skips it, and it can be turned off in the car settings for more room.
 
 Not reproducible: Samsung's brief ("Now Brief") and other private services have no public interface; that card shows weather or calendar instead. Samsung's wallpaper and artwork are not copied. App icons come from the installed apps, so on a Galaxy phone they look the same.
 
@@ -134,7 +134,7 @@ The differences in the protocol are listed in [docs/PROTOCOL.md](docs/PROTOCOL.m
 
 ## Added during the beta
 
-- **Live embedded Home map**: On landscape car displays, `AppsCarScreen` splits the content region into non-overlapping left live map (57%) and right Home widget column (43%: Brief, compact Home/Work quick nav, and Music controls) so interacting with widgets never occludes the map.
+- **Live embedded Home map**: `AppsCarScreen` places the map app, the edges of its card and the home widgets (brief and music) in windows that do not overlap, so touching a widget never covers the map.
 - **Tap-to-swap split handle**: Tapping `SplitHandleActivity` raises it above both live split apps (`setFocusedTask` + `resizeTask`) and displays a centered One UI swap pill (`⇄`) overlaying both panes; tapping outside dismisses cleanly and dragging continues to resize/close panes.
 - **Voice/Gemini audio smoothness**: Cached UDP `InetAddress` resolution, phase-continuous inaudible keep-alive, hardware-clock-paced forwarding from `runPromptLoop`, non-blocking `SPEECH_SPEAKING` mode transitions, start-chime filtering, and `VOICE_LATENCY_MS = 240` for Wi-Fi Direct jitter resilience.
 - **In-app beta auto-updater**: `AppUpdater` + `UpdateCheckWorker` check GitHub Releases (`/releases?per_page=10`, supporting beta prerelease tags) every 24 hours and on demand, post background notifications, and download + launch the APK installer via `FileProvider`.

@@ -33,8 +33,11 @@ class CarLauncherTest {
     fun `sidebar and content fill the display without overlapping`() {
         for ((width, height, dpi) in listOf(Triple(1280, 720, 200), Triple(800, 480, 133), Triple(2960, 1848, 513), Triple(720, 1280, 355))) {
             val layout = CarLauncher.layout(width, height, dpi)
+            val taskbar = layout.taskbar!!
             assertEquals(Rect(0, 0, layout.content.left, height), layout.sidebar)
-            assertEquals(Rect(layout.sidebar.right, 0, width, height), layout.content)
+            assertEquals(Rect(layout.sidebar.right, 0, width, taskbar.top), layout.content)
+            assertEquals(Rect(layout.sidebar.right, layout.content.bottom, width, height), taskbar)
+            assertEquals(Rect(layout.sidebar.right, 0, width, height), CarLauncher.layout(width, height, dpi, taskbar = false).content)
             for (fraction in listOf(.25f, .5f, .62f, .75f)) {
                 val parts = layout.split(fraction, 30)
                 val both = Rect(parts.first).apply { union(parts.handle); union(parts.second) }
@@ -44,5 +47,20 @@ class CarLauncherTest {
             }
             assertTrue("sidebar takes at most a third", layout.sidebar.width() <= width / 3)
         }
+    }
+
+    @Test
+    fun `the live map's card and the widgets never overlap`() {
+        for ((width, height, dpi) in listOf(Triple(1280, 720, 200), Triple(1280, 480, 133), Triple(800, 480, 133), Triple(2960, 1848, 513))) {
+            val layout = CarLauncher.layout(width, height, dpi)
+            val home = layout.homeMapSplit()!!
+            val windows = listOf(layout.sidebar, layout.taskbar!!, home.top, home.map, home.bar, home.widgets)
+            for (a in windows) for (b in windows) if (a !== b) assertTrue("$a and $b overlap", !Rect.intersects(a, b))
+            assertEquals(Rect(home.card.left, layout.content.top, home.card.right, layout.content.bottom), Rect(home.top).apply { union(home.map); union(home.bar) })
+            assertEquals("no gap next to the card", layout.content.right, home.widgets.right)
+            assertEquals(home.card.right, home.widgets.left)
+            assertTrue("the map keeps most of its card", home.map.height() > home.card.height() * 3 / 5)
+        }
+        assertEquals(null, CarLauncher.layout(720, 1280, 355).homeMapSplit())
     }
 }

@@ -9,7 +9,7 @@ It is an open-source Android-to-CarPlay sender with a Samsung One UI–styled ca
 ## Highlights
 
 - **Phone-side encoding & rendering**: All UI rendering, Android `AudioFlinger` mixing/resampling (48 kHz), hardware H.264 video encoding (`KEY_MAX_B_FRAMES=0`, `KEY_LATENCY=1`), and AAC-LC / Opus audio encoding run on the phone so the car head unit only performs lightweight decoding.
-- **Live Home screen**: Embeds your preferred live map app (e.g. Google Maps) directly beside the Brief, Home/Work quick-navigation, and Music control cards in non-overlapping freeform windows.
+- **Samsung Auto-style Home screen**: A floating sidebar, your live map app (e.g. Google Maps) with Home and Office shortcuts, a greeting or next calendar event, music controls, and a DeX-style taskbar you can turn off.
 - **Split screen + One UI tap-to-swap handle**: Drag the divider to resize or close a pane, or tap the divider to open a floating swap pill (`⇄`) overlaying both live apps.
 - **Full car audio + Gemini**: Routes media (AAC-LC @ 48 kHz), prompts/navigation (Opus @ 48 kHz), and assistant speech + car microphone (Opus @ 48 kHz) over CarPlay audio streams.
 - **In-app beta auto-updates**: Checks GitHub Releases (including beta prereleases) automatically every 24 hours via `WorkManager` and on app launch, notifies when a new beta is published, and downloads + installs the APK in-app via `FileProvider`.

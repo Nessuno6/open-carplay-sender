@@ -57,20 +57,21 @@ class AppDisplayViewModel(private val app: Application) : AndroidViewModel(app) 
     /** Serialises creating, moving and releasing the display. */
     private val mutex = Mutex()
     private var screen: AppsCarScreen? = null
-    private var appliedTo: Pair<ShizukuState.Ready, Int>? = null
+    /** The service and the settings that need a new display: content size and taskbar. */
+    private var appliedTo: Pair<ShizukuState.Ready, Pair<Int, Boolean>>? = null
 
     init {
         access.open()
         viewModelScope.launch {
             combine(shizuku, surface, settings, (app as SenderApp).controller.target) { state, surface, settings, target ->
                 _ui.update { it.copy(carConnected = target != null) }
-                Triple((state as? ShizukuState.Ready).takeIf { target == null }, surface, settings.baseDpi)
-            }.distinctUntilChanged().collect { (ready, surface, dpi) -> mutex.withLock { apply(ready, surface, dpi) } }
+                Triple((state as? ShizukuState.Ready).takeIf { target == null }, surface, settings.baseDpi to settings.taskbar)
+            }.distinctUntilChanged().collect { (ready, surface, look) -> mutex.withLock { apply(ready, surface, look) } }
         }
     }
 
-    private suspend fun apply(ready: ShizukuState.Ready?, surface: Surface?, baseDpi: Int) = guarded {
-        if (ready != null && appliedTo == ready to baseDpi) {
+    private suspend fun apply(ready: ShizukuState.Ready?, surface: Surface?, look: Pair<Int, Boolean>) = guarded {
+        if (ready != null && appliedTo == ready to look) {
             screen?.setSurface(surface ?: hidden.surface)
             return@guarded
         }
@@ -79,9 +80,9 @@ class AppDisplayViewModel(private val app: Application) : AndroidViewModel(app) 
         appliedTo = null
         if (ready == null || surface == null) return@guarded
         val created = AppsCarScreen(app, ready.service, surface, { problem -> _ui.update { it.copy(problem = problem) } }) { stats -> _ui.update { it.copy(stats = stats) } }
-        created.start(DisplayConfig("preview", WIDTH, HEIGHT, 0, 0, densityDpi = ShizukuDisplaySource.densityFor(HEIGHT, baseDpi)))
+        created.start(DisplayConfig("preview", WIDTH, HEIGHT, 0, 0, densityDpi = ShizukuDisplaySource.densityFor(HEIGHT, look.first)))
         screen = created
-        appliedTo = ready to baseDpi
+        appliedTo = ready to look
         _ui.update { it.copy(problem = null, stats = InjectionStats()) }
     }
 
