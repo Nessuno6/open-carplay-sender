@@ -112,7 +112,9 @@ class CarLauncherTest {
         assertEquals("next to each other", 8, corners(app to true, Rect(500, 0, 900, 300) to true).size)
         assertEquals("one behind the other", 4, corners(app to true, app to true).size)
         assertEquals("a message over the top right", listOf(0, 2, 3), corners(Rect(400, 0, 600, 50) to false, app to true).map { it[2] })
-        assertEquals("the launcher's own windows", emptyList<Any>(), corners(app to false))
+        assertEquals("windows that stay square", emptyList<Any>(), corners(app to false))
+        val handle = Rect(100, 300, 500, 306) // lower than the radius
+        assertEquals("a handle between two apps in front of it", 12, corners(app to true, Rect(100, 306, 500, 600) to true, handle to true).size)
     }
 
     @Test

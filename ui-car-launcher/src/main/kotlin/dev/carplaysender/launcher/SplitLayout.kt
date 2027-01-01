@@ -141,9 +141,12 @@ fun roundCorners(windows: List<Pair<Rect, Boolean>>, radius: Int): IntArray = bu
         if (!round) return@forEachIndexed
         val points = listOf(window.left to window.top, window.right to window.top, window.right to window.bottom, window.left to window.bottom)
         points.forEachIndexed { which, (x, y) ->
-            val left = if (x == window.left) x else x - radius
-            val top = if (y == window.top) y else y - radius
-            val covered = windows.take(i).any { Rect.intersects(it.first, Rect(left, top, left + radius, top + radius)) }
+            // A handle is narrower than the radius; what lies next to it does not cover it.
+            val width = minOf(radius, window.width())
+            val height = minOf(radius, window.height())
+            val left = if (x == window.left) x else x - width
+            val top = if (y == window.top) y else y - height
+            val covered = windows.take(i).any { Rect.intersects(it.first, Rect(left, top, left + width, top + height)) }
             if (!covered) addAll(listOf(x, y, which))
         }
     }

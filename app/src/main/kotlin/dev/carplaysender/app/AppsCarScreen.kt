@@ -348,17 +348,24 @@ class AppsCarScreen(
     private var corners = IntArray(0)
     private var framed: Rect? = null
 
-    /** Android rounds no windows on the car display, so the service paints over their corners. */
+    /** Our windows in the colour of the page. One UI cuts their corners off, which shows what is below. */
+    private val pageWindows = setOf(sidebar, home, handle, sideHandle) + ownApps.values
+
+    /** Android leaves the corners of apps square on the car display, or see-through, so the service paints over them. */
     private suspend fun updateCorners() {
         val open = display.windows()
         // See-through, so the corners below it still show.
         val floats = CarPreferences.get(context).settings.value.assistantOverApps
-        val windows = if (floats) open.filter { !isAssistantOverlay(it.app) } else open
+        val windows = open.filter {
+            // So is a handle while it shows the button to swap.
+            val expanded = (it.activity == handle || it.activity == sideHandle) && minOf(it.bounds.width(), it.bounds.height()) > gap * 2
+            !expanded && !(floats && isAssistantOverlay(it.app))
+        }
         val apps = if (embeddedMapApp == null) appWindows(windows).map { it.taskId }.toSet() else emptySet() // the map's card has its own
         val radius = (CarDimens.AppRadius.value * layout.densityDpi / 160).roundToInt()
         // Corners are painted over everything, so none where the assistant's bar and answers are.
         val bar = if (floats && open.any { isAssistantOverlay(it.app) }) listOf(layout.assistant() to false) else emptyList()
-        val next = roundCorners(bar + windows.map { it.bounds to (it.taskId in apps && it.app !in ownApps) }, radius)
+        val next = roundCorners(bar + windows.map { it.bounds to (it.taskId in apps || it.activity in pageWindows) }, radius)
         // A card for the assistant lies over the apps, unless the user touched one of them.
         val card = windows.withIndex().firstOrNull { isAssistantOverlay(it.value.app) }
             ?.takeIf { (i, window) -> windows.take(i).none { Rect.intersects(it.bounds, window.bounds) } }?.value?.bounds
