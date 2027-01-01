@@ -57,6 +57,18 @@ class LogRedactorTest {
     }
 
     @Test
+    fun removesDestinationsFromFailedLaunches() {
+        assertEquals(
+            "ERROR launch failed: Intent { act=android.intent.action.VIEW dat=google.navigation:<removed> pkg=com.google.android.apps.maps }",
+            LogRedactor.redact("ERROR launch failed: Intent { act=android.intent.action.VIEW dat=google.navigation:q=Via+Roma+1 pkg=com.google.android.apps.maps }")
+        )
+        assertEquals(
+            "opened geo:<removed> and https://maps.example/dir?<removed>",
+            LogRedactor.redact("opened geo:0,0?q=Via+Roma+1 and https://maps.example/dir?destination=Via+Roma")
+        )
+    }
+
+    @Test
     fun leavesOrdinaryTextAlone() {
         val text = "=== CRASH 2027-01-01 10:20:30.400 +0100 ===\n\tat dev.carplaysender.app.Foo\$bar$1.invoke(Foo.kt:12)\nSent SYN+ACK seq=43 ack=1 sess=1"
         assertEquals(text, LogRedactor.redact(text))

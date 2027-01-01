@@ -1,6 +1,7 @@
 package dev.carplaysender.shizuku;
 
 import dev.carplaysender.shizuku.CarWindow;
+import dev.carplaysender.shizuku.ICarLogSink;
 import android.graphics.Rect;
 import android.media.session.MediaSession;
 import android.os.ParcelFileDescriptor;
@@ -79,4 +80,7 @@ interface ICarDisplayService {
 
     /** Returns the phone's real hardware Bluetooth MAC address (XX:XX:XX:XX:XX:XX), or null if unavailable. */
     @nullable String bluetoothAddress() = 17;
+
+    /** Sends the service's log lines to [sink], starting with recent ones nobody has received yet. */
+    void setLogSink(@nullable ICarLogSink sink) = 18;
 }

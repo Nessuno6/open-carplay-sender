@@ -42,7 +42,10 @@ object LogRedactor {
             s = LONG_HEX.replace(s) { keys[it.value.lowercase()] }
             s = IPV6.replace(s) { if (isIpv6(it.value)) ipv6[it.value.lowercase()] else it.value }
             s = EMAIL.replace(s, "<EMAIL>")
-            REQUEST_UI_URL.replace(s) { it.groupValues[1] + "<removed>" } // may hold a phone number or a destination
+            // Addresses an app or the car was asked to open may hold a phone number or a destination.
+            s = REQUEST_UI_URL.replace(s) { it.groupValues[1] + "<removed>" }
+            s = OPENED_URI.replace(s) { it.groupValues[1] + "<removed>" }
+            URL_QUERY.replace(s) { it.groupValues[1] + "?<removed>" }
         }
     }
 
@@ -102,4 +105,6 @@ object LogRedactor {
     private val IPV6 = Regex("""(?<![\w:.])(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4}(?:%\w+)?(?![\w:])""")
     private val EMAIL = Regex("""[\w.+-]+@[\w-]+(?:\.[\w-]+)+""")
     private val REQUEST_UI_URL = Regex("""(\brequestUI [A-Za-z][\w+.-]*:).+$""")
+    private val OPENED_URI = Regex("""(?i)(\bdat=[a-z][\w+.-]*:|\b(?:google\.navigation|geo|waze|tel|sms|smsto|mailto|sip):)[^\s}]+""")
+    private val URL_QUERY = Regex("""(?i)(\bhttps?://[^\s?]+)\?[^\s}]+""")
 }

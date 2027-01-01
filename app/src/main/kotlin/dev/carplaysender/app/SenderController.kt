@@ -28,6 +28,7 @@ import dev.carplaysender.protocol.session.SessionControl
 import dev.carplaysender.protocol.session.SessionDelegate
 import dev.carplaysender.protocol.session.VideoStream
 import dev.carplaysender.shizuku.ICarDisplayService
+import dev.carplaysender.shizuku.ICarLogSink
 import dev.carplaysender.shizuku.ShizukuAccess
 import dev.carplaysender.shizuku.ShizukuDisplaySource
 import dev.carplaysender.shizuku.ShizukuState
@@ -104,6 +105,22 @@ class SenderController(
     }
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /** Puts the privileged service's log lines into the app's own log, so that reports include them. */
+    private val shizukuLog = object : ICarLogSink.Stub() {
+        override fun line(timeMs: Long, text: String) {
+            protocolLog.add(ProtocolLogEntry(timeMs, "SHIZUKU", ProtocolLogEntry.Direction.INTERNAL, text))
+        }
+    }
+
+    /** Collects the Shizuku service's log from app startup, each time the service connects. */
+    fun observeShizukuLog() {
+        appScope.launch {
+            shizuku.state.collect { state ->
+                if (state is ShizukuState.Ready) runCatching { state.service.setLogSink(shizukuLog) }
+            }
+        }
+    }
 
     /**
      * Watches Shizuku readiness from app startup so the phone's real hardware Bluetooth MAC is
