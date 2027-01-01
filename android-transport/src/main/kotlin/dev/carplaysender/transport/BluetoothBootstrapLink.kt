@@ -7,6 +7,7 @@ import android.bluetooth.BluetoothServerSocket
 import android.bluetooth.BluetoothSocket
 import dev.carplaysender.protocol.api.ByteStreamTransport
 import dev.carplaysender.protocol.iap2.Iap2Constants
+import dev.carplaysender.protocol.net.Arrivals
 import dev.carplaysender.protocol.net.BlockingStreamTransport
 import dev.carplaysender.protocol.net.blockingIo
 import dev.carplaysender.protocol.session.ProtocolLog
@@ -15,7 +16,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -42,7 +42,7 @@ class BluetoothServiceHost(
 ) : AutoCloseable {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val servers = mutableListOf<Pair<String, BluetoothServerSocket>>()
-    private val incoming = Channel<Pair<String, BluetoothSocket>>(Channel.BUFFERED)
+    private val arrivals = Arrivals<BluetoothSocket>()
     @Volatile private var closed = false
 
     init {
@@ -84,9 +84,7 @@ class BluetoothServiceHost(
             }
             val remote = socket.remoteDevice
             log.rx("BT", "Incoming connection on $serviceName from ${remote.name ?: remote.address}")
-            if (incoming.trySend(serviceName to socket).isFailure) {
-                runCatching { socket.close() }
-            }
+            arrivals.add(remote.address, socket)
         }
     }
 
@@ -99,16 +97,8 @@ class BluetoothServiceHost(
         val connected = CompletableDeferred<BluetoothSocket>()
         val attempts = launch {
             launch {
-                while (!connected.isCompleted) {
-                    val (serviceName, socket) = incoming.receive()
-                    val remote = socket.remoteDevice
-                    if (remote.address == device.address) {
-                        if (!connected.complete(socket)) runCatching { socket.close() }
-                        return@launch
-                    }
-                    log.info("BT", "Ignored $serviceName connection from ${remote.name ?: remote.address}")
-                    runCatching { socket.close() }
-                }
+                val (_, socket) = arrivals.take(device.address) { log.info("BT", "Ignored a connection from $it") }
+                if (!connected.complete(socket)) runCatching { socket.close() }
             }
             if (!listenOnly && BluetoothBootstrapLink.publishesAccessoryService(device)) {
                 launch {
@@ -123,9 +113,12 @@ class BluetoothServiceHost(
         BlockingStreamTransport(socket.inputStream, socket.outputStream, socket::close)
     }
 
+    /** Suspends until the device with [address] has connected again; [awaitDevice] then returns that connection. */
+    suspend fun awaitReturn(address: String) = arrivals.await(address)
+
     /** Accepts the next connecting head unit while keeping all SDP records continuously published. */
     suspend fun awaitAny(): Pair<BluetoothDevice, ByteStreamTransport> {
-        val (_, socket) = incoming.receive()
+        val (_, socket) = arrivals.take()
         val remote = socket.remoteDevice
         log.info("BT", "Accepted connection from ${remote.name ?: remote.address}")
         return remote to BlockingStreamTransport(socket.inputStream, socket.outputStream, socket::close)
@@ -167,11 +160,7 @@ class BluetoothServiceHost(
         scope.cancel()
         servers.forEach { (_, s) -> runCatching { s.close() } }
         servers.clear()
-        while (true) {
-            val pending = incoming.tryReceive().getOrNull() ?: break
-            runCatching { pending.second.close() }
-        }
-        incoming.close()
+        arrivals.close()
     }
 
     companion object {

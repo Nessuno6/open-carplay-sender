@@ -13,7 +13,13 @@ data class CarSettings(
     /** 160 to 240: how large content is, see ShizukuDisplaySource.densityFor. */
     val baseDpi: Int = 200,
     /** Show the taskbar below the apps. Applied when the display starts. */
-    val taskbar: Boolean = true
+    val taskbar: Boolean = true,
+    /** Show new messages. Off until the user wants it, because it needs access to all notifications. */
+    val messages: Boolean = false,
+    val groupMessages: Boolean = true,
+    /** Show the first line of a message, which passengers can read too. */
+    val messagePreview: Boolean = false,
+    val replies: List<String> = CarPreferences.DEFAULT_REPLIES
 )
 
 /** The launcher's settings; one instance per process so every window sees changes at once. */
@@ -24,7 +30,11 @@ class CarPreferences private constructor(private val prefs: SharedPreferences) {
             musicApp = prefs.getString("music", null),
             hiddenApps = prefs.getStringSet("hidden", null).orEmpty().toSet(),
             baseDpi = prefs.getInt("dpi", 200),
-            taskbar = prefs.getBoolean("taskbar", true)
+            taskbar = prefs.getBoolean("taskbar", true),
+            messages = prefs.getBoolean("messages", false),
+            groupMessages = prefs.getBoolean("group_messages", true),
+            messagePreview = prefs.getBoolean("message_preview", false),
+            replies = prefs.getString("replies", null)?.lines()?.filter { it.isNotEmpty() } ?: DEFAULT_REPLIES
         )
     )
     val settings: StateFlow<CarSettings> = _settings.asStateFlow()
@@ -33,10 +43,15 @@ class CarPreferences private constructor(private val prefs: SharedPreferences) {
         val next = change(_settings.value)
         _settings.value = next
         prefs.edit().putString("map", next.mapApp).putString("music", next.musicApp)
-            .putStringSet("hidden", next.hiddenApps).putInt("dpi", next.baseDpi).putBoolean("taskbar", next.taskbar).apply()
+            .putStringSet("hidden", next.hiddenApps).putInt("dpi", next.baseDpi).putBoolean("taskbar", next.taskbar)
+            .putBoolean("messages", next.messages).putBoolean("group_messages", next.groupMessages)
+            .putBoolean("message_preview", next.messagePreview).putString("replies", next.replies.joinToString("\n")).apply()
     }
 
     companion object {
+        val DEFAULT_REPLIES = listOf("OK", "On my way", "I'm driving, I'll reply later")
+        const val MOST_REPLIES = 5
+
         @Volatile private var instance: CarPreferences? = null
 
         fun get(context: Context): CarPreferences = instance ?: synchronized(this) {

@@ -22,6 +22,7 @@ import dev.carplaysender.protocol.session.CarPlaySession
 import dev.carplaysender.protocol.session.ModeChangeRequest
 import dev.carplaysender.protocol.session.ProtocolLog
 import dev.carplaysender.protocol.session.ReceiverIdentityChangedException
+import dev.carplaysender.protocol.session.ReceiverNotReadyException
 import dev.carplaysender.protocol.session.ReceiverInfo
 import dev.carplaysender.protocol.session.SenderDescription
 import dev.carplaysender.protocol.session.SessionControl
@@ -39,6 +40,9 @@ import dev.carplaysender.transport.LastConnectedVehicle
 import dev.carplaysender.transport.ScreenEncoder
 import dev.carplaysender.transport.SenderStore
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -268,6 +272,10 @@ class SenderController(
                         e !is ReceiverIdentityChangedException && e !is SecurityException
                     _stage.value = SessionStage.Error(e.message ?: e.javaClass.simpleName, recoverable = retry)
                     if (!retry) return@withContext
+                    if (e is CarReturnedException) {
+                        delay(QUICK_RETRY_MS)
+                        continue
+                    }
                     // If the head unit just closed a quick ~250 ms Bluetooth probe, immediately wait
                     // for its follow-up RFCOMM connection without sleeping 2 seconds.
                     if (btConnectedAtMs > 0L && System.currentTimeMillis() - btConnectedAtMs < QUICK_PROBE_MS) {
@@ -308,7 +316,7 @@ class SenderController(
             listenOnly = _listenOnlyBluetooth.value
         )
         onConnected()
-        bootstrapAndSession(target.name, target.address, link)
+        bootstrapAndSession(target.name, target.address, link, host)
     }
 
     @SuppressLint("MissingPermission") // the UI checks BLUETOOTH_CONNECT before starting pairing mode
@@ -316,7 +324,7 @@ class SenderController(
         _stage.value = SessionStage.BluetoothIap2("Waiting for a new car to pair")
         val (device, link) = host.awaitAny()
         onConnected()
-        bootstrapAndSession(device.name ?: device.address, device.address, link)
+        bootstrapAndSession(device.name ?: device.address, device.address, link, host)
     }
 
     private data class EndpointCandidate(
@@ -325,7 +333,26 @@ class SenderController(
         val source: String
     )
 
-    private suspend fun bootstrapAndSession(unitName: String, btAddress: String, link: ByteStreamTransport) {
+    /** The car gave up on this Bluetooth link and opened another, so the whole connection starts over. */
+    private class CarReturnedException : IOException("The car opened a new Bluetooth link; starting over")
+
+    /**
+     * For when the Bluetooth link has ended. That is normal once CarPlay runs, but a car that connects
+     * again before only accepts CarPlay together with the new link.
+     */
+    private suspend fun failWhenCarReturns(host: BluetoothServiceHost, btAddress: String): Nothing {
+        host.awaitReturn(btAddress)
+        // A session that is just starting may still make it.
+        _stage.map { it is SessionStage.Streaming }.distinctUntilChanged().collectLatest { streaming ->
+            if (!streaming) {
+                delay(RETURN_GRACE_MS)
+                throw CarReturnedException()
+            }
+        }
+        awaitCancellation()
+    }
+
+    private suspend fun bootstrapAndSession(unitName: String, btAddress: String, link: ByteStreamTransport, host: BluetoothServiceHost) {
         val network = CarNetwork(context, protocolLog)
         // Ensure Shizuku is awake/rechecked across the whole Bluetooth -> Wi-Fi -> CarPlay lifecycle.
         withContext(NonCancellable + Dispatchers.Main) {
@@ -346,6 +373,10 @@ class SenderController(
                         protocolLog.info("IAP2", "Bluetooth link ended: ${e.message}")
                     }
                 }
+                val returned = launch {
+                    service.join() // while this link works, another one does not matter
+                    failWhenCarReturns(host, btAddress)
+                }
                 // Wait briefly for an immediate 0x4301 WITHOUT cancelling the Bluetooth socket read.
                 val earlyStart = withTimeoutOrNull(EARLY_START_SESSION_MS) {
                     bootstrap.startSession.filterNotNull().first()
@@ -359,6 +390,7 @@ class SenderController(
                 val (btMac, btMacIsReal) = resolvePhoneBluetoothAddress()
                 val vehicle = LastConnectedVehicle(LastConnectedVehicle.Kind.BLUETOOTH, unitName, btAddress)
                 connectOverCarWifi(network, bootstrap, vehicle, btMac, btMacIsReal)
+                returned.cancel()
                 service.cancel()
             }
         } finally {
@@ -444,6 +476,10 @@ class SenderController(
                             vehicle = vehicle
                         )
                         return
+                    } catch (e: ReceiverNotReadyException) {
+                        lastError = e
+                        protocolLog.info("SESSION", "${candidate.host}:${candidate.port}: ${e.message}")
+                        break // this is the right address, so other ports are no use
                     } catch (e: ConnectException) {
                         lastError = e
                         protocolLog.info("SESSION", "${candidate.host}:${candidate.port} refused (${e.message})")
@@ -712,6 +748,7 @@ class SenderController(
         const val RETRY_MS = 2_000L
         const val QUICK_PROBE_MS = 1_500L
         const val QUICK_RETRY_MS = 50L
+        const val RETURN_GRACE_MS = 1_500L
         const val CONNECTING_MS = 3_000L
         const val EARLY_START_SESSION_MS = 1_500L
         const val MDNS_INITIAL_MS = 2_000L

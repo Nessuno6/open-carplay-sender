@@ -385,6 +385,10 @@ fun SenderScreen(
                 OneUiListRow("Forget head units", summary = "Pair again the next time you connect", showDivider = false, onClick = onForget)
             }
         }
+        item(key = "settings-messages") {
+            OneUiSectionLabel("Messages")
+            MessagesCard()
+        }
         item(key = "settings-preview") {
             OneUiSectionLabel("Preview")
             OneUiCardGroup { AppDisplayRow(onAppDisplay, showDivider = false) }

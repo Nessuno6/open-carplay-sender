@@ -406,6 +406,7 @@ Commands are `POST /command` with a plist `{type, params}`. The phone sends them
 | `setNightMode` | `nightMode` is true or false. Only the fallback dashboard changes |
 | `requestSiri` | Voice button: `siriAction` 1 touched, 2 held, 3 released. The app starts the assistant on 2. A Mini sends only 1 and 3 for a short press, which starts the car's own voice control |
 | `changeModes` | The car wants the screen or sound, or gives it back |
+| `setLimitedUI` | The car asks for a simpler display while driving. Only logged |
 | `requestUI` | One of the car's own buttons: show the app for `url`, such as `mobilephone:` or `maps:`. Needs Shizuku |
 | `iAPSendMessage` | iAP2 data, see [section 13](#13-iap2-after-the-wi-fi-handover) |
 
@@ -486,8 +487,12 @@ These are the places where BMW and Mini head units (NBT Evo, EntryNav2, EntryEVO
 - The car refused iAP2 on stream type 130 and used `iAPSendMessage` instead. It closed the Bluetooth link once that worked.
 - It named no `keepAlivePort`.
 - The first connection was closed by the car after about 12 seconds on a slow Wi-Fi start. The automatic retry worked.
+- A later session ran for 69 minutes until the car ended it, with no dropped video frames and about 50 accepted prompt streams.
+- **It accepts CarPlay only together with a Bluetooth link.** After its Bluetooth link had closed, the car answered `/info`, pairing and the session SETUP, but then hung up, 17 times in a row. With a new link it connected within seconds. So when the link closes before CarPlay runs and the car connects again, the app drops everything and starts over with the new link.
+- It can open a different iAP2 link first, for media. That one names itself "BMW Group Infotainment System" and lists neither `0x5702` nor `0x5703`. The car closed it after four seconds and then opened the CarPlay link.
+- Before it ends a session, it takes the screen with `changeModes` and stops its iAP2 updates.
 
-Prompts, the assistant through the car's microphone and input in the car are not confirmed yet.
+The assistant through the car's microphone and input in the car are not confirmed yet.
 
 | Behaviour | What the app does |
 |---|---|

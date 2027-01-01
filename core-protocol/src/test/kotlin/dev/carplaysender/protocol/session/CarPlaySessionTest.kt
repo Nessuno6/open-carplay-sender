@@ -356,6 +356,15 @@ class CarPlaySessionTest {
     }
 
     @Test
+    fun `a head unit that hangs up after SETUP is reported as not ready`() {
+        receiver.neverListDisplays = true
+        receiver.hangUpAfterSetup = true
+        assertThrows<ReceiverNotReadyException> {
+            runBlocking { withTimeout(10_000) { session(Delegate()).run("127.0.0.1", receiver.port) } }
+        }
+    }
+
+    @Test
     fun `falls back from X-Apple-HKP 2 to 3 when head unit returns 403`() = runBlocking {
         receiver.requiredHkp = "3"
         val delegate = Delegate()
