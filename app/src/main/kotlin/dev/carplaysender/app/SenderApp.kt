@@ -4,7 +4,8 @@ import android.app.Application
 import dev.carplaysender.app.update.AppUpdater
 import dev.carplaysender.shizuku.ShizukuAccess
 
-class SenderApp : Application() {
+/** Open for tests, which replace the start-up work. */
+open class SenderApp : Application() {
     val diagnostics by lazy { DiagnosticLogStore(this) }
     val controller by lazy { SenderController(this, shizuku, diagnostics) }
     val shizuku by lazy { ShizukuAccess(this, BuildConfig.DEBUG) }

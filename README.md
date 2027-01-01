@@ -12,6 +12,7 @@ It is an open-source Android-to-CarPlay sender with a Samsung One UI–styled ca
 - **Samsung Auto-style Home screen**: A floating sidebar, your live map app (e.g. Google Maps) with Home and Office shortcuts, a greeting or next calendar event, music controls, and a DeX-style taskbar you can turn off.
 - **Split screen + One UI tap-to-swap handle**: Drag the divider to resize or close a pane, or tap the divider to open a floating swap pill (`⇄`) overlaying both live apps.
 - **Full car audio + Gemini**: Routes media (AAC-LC @ 48 kHz), prompts/navigation (Opus @ 48 kHz), and assistant speech + car microphone (Opus @ 48 kHz) over CarPlay audio streams.
+- **Connects by itself**: Starts CarPlay when a car you have used before connects over Bluetooth, without opening the app.
 - **In-app beta auto-updates**: Checks GitHub Releases (including beta prereleases) automatically every 24 hours via `WorkManager` and on app launch, notifies when a new beta is published, and downloads + installs the APK in-app via `FileProvider`.
 
 ## Download

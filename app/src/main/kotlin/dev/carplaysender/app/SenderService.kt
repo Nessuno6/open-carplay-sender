@@ -15,6 +15,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -48,9 +50,23 @@ class SenderService : Service() {
             // Without a cable, the CPU would otherwise suspend soon after the screen turns off.
             val awake = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "CarPlaySender:session")
             awake.acquire()
+            val run = launch { controller.run(target) }
+            // The car's Bluetooth link says nothing about whether it is still there: cars close it
+            // once CarPlay runs over Wi-Fi. So a session the user did not start ends when it stays
+            // without a picture.
+            val giveUp = if (!intent.getBooleanExtra("automatic", false)) null else launch {
+                controller.stage.map { it is SessionStage.Streaming }.distinctUntilChanged().collectLatest { streaming ->
+                    if (!streaming) {
+                        delay(GIVE_UP_MS)
+                        controller.logAutoConnect("No CarPlay for a while; waiting for the next Bluetooth connection")
+                        run.cancel()
+                    }
+                }
+            }
             try {
-                controller.run(target)
+                run.join()
             } finally {
+                giveUp?.cancel()
                 awake.release()
             }
             status.cancel()
@@ -80,10 +96,14 @@ class SenderService : Service() {
     companion object {
         private const val CHANNEL = "session"
         private const val NOTIFICATION = 1
+        /** How long an automatic session may go without a picture, e.g. after the car was switched off. */
+        private const val GIVE_UP_MS = 3 * 60_000L
 
-        fun start(context: Context, target: Target) {
+        /** @param automatic the user did not ask for it, so it ends by itself when the car is gone */
+        fun start(context: Context, target: Target, automatic: Boolean = false) {
             context.startForegroundService(Intent(context, SenderService::class.java).apply {
                 putExtra("name", target.name)
+                putExtra("automatic", automatic)
                 when (target) {
                     is Target.Bluetooth -> putExtra("address", target.address)
                     is Target.Lan -> putExtra("host", target.host).putExtra("port", target.port)

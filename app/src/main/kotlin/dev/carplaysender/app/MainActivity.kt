@@ -96,6 +96,7 @@ class MainActivity : ComponentActivity() {
                 val updateState by updater.state.collectAsStateWithLifecycle()
                 val shizukuState by shizuku.state.collectAsStateWithLifecycle()
                 val lastCrashSummary by diagnostics.lastCrashSummary.collectAsStateWithLifecycle()
+                val autoConnect by controller.autoConnect.collectAsStateWithLifecycle()
                 val saveLogs by diagnostics.savingEnabled.collectAsStateWithLifecycle()
                 SenderScreen(
                     stage = stage,
@@ -146,6 +147,8 @@ class MainActivity : ComponentActivity() {
                         controller.clearLogs()
                         Toast.makeText(this, "Saved logs cleared", Toast.LENGTH_SHORT).show()
                     },
+                    autoConnect = autoConnect,
+                    onAutoConnect = controller::setAutoConnect,
                     saveLogs = saveLogs,
                     onSaveLogs = diagnostics::setSavingEnabled,
                     onReportProblem = ::reportProblem
