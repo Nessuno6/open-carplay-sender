@@ -98,7 +98,9 @@ data class AudioStreamRequest(
     val format: AudioFormatSpec,
     val audioLatencyMs: Int,
     /** Must be true ONLY for type 100 streams that want the car's microphone. */
-    val wantMicrophone: Boolean = false
+    val wantMicrophone: Boolean = false,
+    /** Tells cars that list `vocoderInfo` how good the speech is; some may insist on it. */
+    val vocoderRate: Int? = null
 )
 
 /** Car-initiated mode transfer request received on the event channel (changeModes). */

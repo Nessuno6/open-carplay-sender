@@ -1,5 +1,7 @@
 package dev.carplaysender.app
 
+import kotlinx.coroutines.currentCoroutineContext
+import dev.carplaysender.protocol.session.RtspStatusException
 import android.content.Context
 import android.media.AudioManager
 import android.os.ParcelFileDescriptor
@@ -69,8 +71,9 @@ class CarAudioController(
 
     private val mediaChoice: AudioStreamChoice? = control.info.selectMediaStream()
     private val promptChoice: AudioStreamChoice? = control.info.selectPromptStream()
-    private val speechChoice: AudioStreamChoice? = control.info.selectVoiceStream(CarPlayAudio.TYPE_SPEECH)
-    private val telephonyChoice: AudioStreamChoice? = control.info.selectVoiceStream(CarPlayAudio.TYPE_TELEPHONY)
+    private val speechChoices = control.info.voiceStreams(CarPlayAudio.TYPE_SPEECH)
+    private val telephonyChoices = control.info.voiceStreams(CarPlayAudio.TYPE_TELEPHONY)
+    private val mainChannel = MainAudioChannel()
 
     init {
         if (!control.info.supportsAudio) {
@@ -79,7 +82,7 @@ class CarAudioController(
             log(
                 "Audio plan: media=${mediaChoice?.describe() ?: "none"}, " +
                     "prompts=${promptChoice?.describe() ?: "none"}, " +
-                    "speech=${speechChoice?.describe() ?: "none"}"
+                    "speech=${speechChoices.firstOrNull()?.describe() ?: "none"}"
             )
         }
     }
@@ -98,8 +101,8 @@ class CarAudioController(
         promptChoice?.let { choice ->
             jobs += scope.launch { runPromptLoop(next, choice) }
         }
-        if (telephonyChoice?.supportsMic == true) {
-            jobs += scope.launch { monitorVoipCalls(next, telephonyChoice) }
+        if (telephonyChoices.firstOrNull()?.supportsMic == true) {
+            jobs += scope.launch { monitorVoipCalls(next) }
         }
         captureJobs = jobs
     }
@@ -115,15 +118,14 @@ class CarAudioController(
      */
     suspend fun prepareAssistantAudio() {
         val currentService = service ?: return
-        val choice = speechChoice ?: return
-        if (closed) return
+        if (closed || speechChoices.isEmpty()) return
         val ready = CompletableDeferred<Unit>()
         voiceMutex.withLock {
             activeVoiceJob.getAndSet(null)?.cancelAndJoin()
-            val job = scope.launch { runAssistantSession(currentService, choice, ready) }
+            val job = scope.launch { runAssistantSession(currentService, ready) }
             activeVoiceJob.set(job)
         }
-        withTimeoutOrNull(1_500L) { ready.await() }
+        withTimeoutOrNull(2_500L) { ready.await() }
     }
 
     fun onChangeModes(request: ModeChangeRequest) {
@@ -196,10 +198,11 @@ class CarAudioController(
                     val read = readFully(input, buf)
                     if (read <= 0) break
 
-                    if (mediaSuppressed.get()) {
+                    if (mediaSuppressed.get() || mainChannel.taken) {
                         if (stream != null) {
                             encoder?.close(); encoder = null
                             closeStreamSafely(stream); stream = null
+                            mainChannel.musicClosed()
                         }
                         continue
                     }
@@ -210,15 +213,15 @@ class CarAudioController(
 
                     if (stream == null) {
                         if (!audible) continue
-                        runCatching {
-                            control.sendModesChanged(
-                                audioEntity = CarPlayAudio.ENTITY_CONTROLLER,
-                                audioPermanentEntity = CarPlayAudio.ENTITY_CONTROLLER
-                            )
-                        }
-                        val opened = openStreamSafely(
-                            AudioStreamRequest(choice.type, choice.audioType, fmt, audioLatencyMs = MEDIA_LATENCY_MS)
-                        ) ?: continue
+                        val opened = mainChannel.openMusic {
+                            runCatching {
+                                control.sendModesChanged(
+                                    audioEntity = CarPlayAudio.ENTITY_CONTROLLER,
+                                    audioPermanentEntity = CarPlayAudio.ENTITY_CONTROLLER
+                                )
+                            }
+                            openStreamSafely(AudioStreamRequest(choice.type, choice.audioType, fmt, audioLatencyMs = MEDIA_LATENCY_MS))
+                        } ?: continue
                         stream = opened
                         encoder = AudioFrameEncoder(fmt) { frame -> opened.downlink.submitFrame(frame) }
                     }
@@ -229,6 +232,7 @@ class CarAudioController(
                         encoder?.close(); encoder = null
                         stream?.let { closeStreamSafely(it) }
                         stream = null
+                        mainChannel.musicClosed()
                     }
                 }
             }
@@ -239,6 +243,7 @@ class CarAudioController(
         } finally {
             encoder?.close()
             stream?.let { closeStreamSafely(it) }
+            mainChannel.musicClosed()
             runCatching { svc.closeAudioCapture(CHANNEL_MEDIA) }
         }
     }
@@ -306,53 +311,92 @@ class CarAudioController(
         }
     }
 
-    private suspend fun runAssistantSession(
-        svc: ICarDisplayService,
-        choice: AudioStreamChoice,
-        ready: CompletableDeferred<Unit>
-    ) {
-        val fmt = choice.format
-        val assistantUid = resolveAssistantUid()
-        var micPipe: ParcelFileDescriptor? = null
-        var micOut: ParcelFileDescriptor.AutoCloseOutputStream? = null
-        var decoder: AudioFrameDecoder? = null
-        var stream: ActiveAudioStream? = null
+    /** An open type-100 stream with the car's microphone behind it, if the car has one to give. */
+    private inner class VoiceLink(private val svc: ICarDisplayService, private val micUid: Int?) {
+        lateinit var format: AudioFormatSpec
+        lateinit var stream: ActiveAudioStream
+        val hasMic get() = micOut != null
+        @Volatile var micFrames = 0
+            private set
+        private var micOut: ParcelFileDescriptor.AutoCloseOutputStream? = null
+        private var micRate = 0
+        private var decoder: AudioFrameDecoder? = null
+
+        /**
+         * Closes the music first, which shares the car's main channel, and then asks for one format after
+         * the other, because cars refuse some that they list. False if the car takes none.
+         */
+        suspend fun open(choices: List<AudioStreamChoice>): Boolean {
+            if (!mainChannel.take()) log("The music stream did not close in time")
+            val vocoder = if (VOCODER_INFO in control.info.extendedFeatures) listOf(null, VOCODER_RATE) else listOf(null)
+            for (rate in vocoder) for (choice in choices) {
+                val mic = if (choice.supportsMic && micUid != null) prepareMic(choice.format) else null
+                val request = AudioStreamRequest(
+                    choice.type, choice.audioType, choice.format, VOICE_LATENCY_MS, wantMicrophone = mic != null, vocoderRate = rate
+                )
+                val opened = try {
+                    control.openAudioStream(request, mic?.let { decoder -> { packet -> micFrames++; decoder.decode(packet.payload) } })
+                } catch (e: RtspStatusException) {
+                    log("The car refused ${choice.describe()}${if (rate != null) " with vocoder" else ""}: ${e.message}")
+                    null
+                } catch (e: IOException) {
+                    log("Could not open audio stream type=${choice.type}: ${e.message}")
+                    return false
+                } ?: continue
+                format = choice.format
+                stream = opened
+                return true
+            }
+            return false
+        }
+
+        private fun prepareMic(format: AudioFormatSpec): AudioFrameDecoder? = try {
+            decoder?.close()
+            AudioFrameDecoder(format) { pcm -> runCatching { micOut?.write(pcm) } }.also {
+                decoder = it
+                if (it.outputSampleRate != micRate) {
+                    runCatching { micOut?.close() }
+                    micOut = svc.openMicInjection(micUid!!, it.outputSampleRate, 1)?.let { pipe -> ParcelFileDescriptor.AutoCloseOutputStream(pipe) }
+                    micRate = it.outputSampleRate
+                }
+            }.takeIf { micOut != null }
+        } catch (e: Exception) {
+            log("Could not open car mic injection: ${e.message}")
+            null
+        }
+
+        suspend fun close() {
+            if (::stream.isInitialized) closeStreamSafely(stream)
+            runCatching { micOut?.close() }
+            decoder?.close()
+            runCatching { svc.closeMicInjection() }
+            mainChannel.release() // the music may open its stream again
+        }
+    }
+
+    private suspend fun runAssistantSession(svc: ICarDisplayService, ready: CompletableDeferred<Unit>) {
+        val link = VoiceLink(svc, resolveAssistantUid())
         var encoder: AudioFrameEncoder? = null
+        var others: Job? = null
         val promptForward = Channel<VoiceChunk>(16, onBufferOverflow = BufferOverflow.DROP_OLDEST)
-        val voiceSink = VoiceSink(promptForward, fmt.sampleRate, fmt.channels)
+        val otherSound = Channel<ByteArray>(8, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+        // Sound is captured as the prompts are, and slowed down here if the car wants speech at a lower rate.
+        val captureRate = promptChoice?.format?.sampleRate ?: speechChoices.first().format.sampleRate
+        val voiceSink = VoiceSink(promptForward, captureRate, 1)
         activeVoiceChannel.set(voiceSink)
+        var hasSpoken = false
 
         try {
-            val wantMic = choice.supportsMic && assistantUid != null
-            if (wantMic) {
-                decoder = AudioFrameDecoder(fmt) { pcm ->
-                    runCatching { micOut?.write(pcm) }
-                }
-                micPipe = try {
-                    svc.openMicInjection(assistantUid!!, decoder.outputSampleRate, 1)
-                } catch (e: Exception) {
-                    log("Could not open car mic injection: ${e.message}")
-                    null
-                }
-                if (micPipe != null) {
-                    micOut = ParcelFileDescriptor.AutoCloseOutputStream(micPipe)
-                }
+            if (!link.open(speechChoices)) return
+            val fmt = link.format
+            val stream = link.stream
+            val factor = captureRate / fmt.sampleRate
+            if (factor < 1 || captureRate % fmt.sampleRate != 0) {
+                log("Cannot turn $captureRate Hz into ${fmt.sampleRate} Hz; replies go with the prompts")
+                activeVoiceChannel.compareAndSet(voiceSink, null)
             }
-
-            val opened = openStreamSafely(
-                request = AudioStreamRequest(
-                    type = choice.type,
-                    audioType = choice.audioType,
-                    format = fmt,
-                    audioLatencyMs = VOICE_LATENCY_MS,
-                    wantMicrophone = micOut != null
-                ),
-                onMicFrame = if (micOut != null && decoder != null) { packet ->
-                    decoder.decode(packet.payload)
-                } else null
-            ) ?: return
-            stream = opened
-            encoder = AudioFrameEncoder(fmt) { frame -> opened.downlink.submitFrame(frame) }
+            others = scope.launch { readOtherAssistantSound(svc, captureRate, otherSound) }
+            encoder = AudioFrameEncoder(fmt) { frame -> stream.downlink.submitFrame(frame) }
             runCatching {
                 control.sendModesChanged(
                     audioEntity = CarPlayAudio.ENTITY_CONTROLLER,
@@ -360,13 +404,12 @@ class CarAudioController(
                     speechMode = CarPlayAudio.SPEECH_RECOGNIZING
                 )
             }
-            log("Assistant audio active (mic=${micOut != null}, ${fmt.codec}@${fmt.sampleRate}Hz)")
+            log("Assistant audio active (mic=${link.hasMic}, ${fmt.codec}@${fmt.sampleRate}Hz)")
             ready.complete(Unit)
 
             val keepAlive = AudioFrameEncoder.quietKeepAlivePcm(fmt)
             val startMs = System.currentTimeMillis()
             var lastSpokenMs = 0L
-            var hasSpoken = false
             var audibleRunFrames = 0
             val paceMs = fmt.frameDurationMs.toLong().coerceAtLeast(10L)
 
@@ -378,7 +421,13 @@ class CarAudioController(
             while (scope.isActive && !closed) {
                 // Paced directly by AudioRecord's hardware clock via promptForward; fall back to
                 // keep-alive only if capture pauses longer than ~1.5 frame intervals.
-                val chunk = withTimeoutOrNull(paceMs + 15L) { promptForward.receive() }
+                val prompt = withTimeoutOrNull(paceMs + 15L) { promptForward.receive() }
+                val other = otherSound.tryReceive().getOrNull()
+                val chunk = when {
+                    other == null -> prompt
+                    prompt == null -> VoiceChunk(other, audible = true)
+                    else -> VoiceChunk(Pcm.mix(prompt.pcm, other), audible = true)
+                }?.let { VoiceChunk(Pcm.slowDown(it.pcm, factor), it.audible) }
                 val now = System.currentTimeMillis()
                 if (chunk != null) {
                     if (chunk.audible) {
@@ -428,12 +477,10 @@ class CarAudioController(
             ready.complete(Unit)
             activeVoiceChannel.compareAndSet(voiceSink, null)
             promptForward.close()
+            others?.cancel()
+            runCatching { svc.closeAudioCapture(CHANNEL_ASSISTANT) }
             encoder?.close()
-            stream?.let { closeStreamSafely(it) }
-            runCatching { micOut?.close() }
-            runCatching { micPipe?.close() }
-            decoder?.close()
-            runCatching { svc.closeMicInjection() }
+            withContext(NonCancellable) { link.close() }
             runCatching {
                 withContext(NonCancellable) {
                     control.sendModesChanged(
@@ -443,7 +490,24 @@ class CarAudioController(
                     )
                 }
             }
-            log("Assistant audio ended")
+            log("Assistant audio ended (reply heard=$hasSpoken, microphone packets=${link.micFrames})")
+        }
+    }
+
+    /** What the assistant plays in a way the other captures do not cover, for instance marked as a call. */
+    private suspend fun readOtherAssistantSound(svc: ICarDisplayService, sampleRate: Int, to: Channel<ByteArray>) {
+        val pipe = openCaptureSafely(svc, CHANNEL_ASSISTANT, sampleRate, 1) ?: return
+        val buffer = ByteArray(sampleRate / 50 * 2)
+        var heard = false
+        runCatching {
+            ParcelFileDescriptor.AutoCloseInputStream(pipe).use { input ->
+                while (currentCoroutineContext().isActive && readFully(input, buffer) == buffer.size) {
+                    if (!isAudible(buffer, buffer.size)) continue
+                    if (!heard) log("The assistant plays outside the usual channels")
+                    heard = true
+                    to.trySend(buffer.copyOf())
+                }
+            }
         }
     }
 
@@ -452,45 +516,28 @@ class CarAudioController(
      * calling too) over CarPlay type-100 telephony. Cellular calls (MODE_IN_CALL) stay on Bluetooth
      * hands-free so a call is never left silent.
      */
-    private suspend fun monitorVoipCalls(svc: ICarDisplayService, choice: AudioStreamChoice) {
+    private suspend fun monitorVoipCalls(svc: ICarDisplayService) {
         while (scope.isActive && !closed) {
             if (audioManager.mode == AudioManager.MODE_IN_COMMUNICATION && activeVoiceChannel.get() == null) {
                 delay(CALL_MODE_SETTLE_MS)
                 if (audioManager.mode == AudioManager.MODE_IN_COMMUNICATION && activeVoiceChannel.get() == null) {
-                    runVoipCallSession(svc, choice)
+                    runVoipCallSession(svc)
                 }
             }
             delay(CALL_POLL_MS)
         }
     }
 
-    private suspend fun runVoipCallSession(svc: ICarDisplayService, choice: AudioStreamChoice) {
-        val fmt = choice.format
-        val downlinkPfd = openCaptureSafely(svc, CHANNEL_VOIP_DOWNLINK, fmt.sampleRate, fmt.channels) ?: return
-        var micPipe: ParcelFileDescriptor? = null
-        var micOut: ParcelFileDescriptor.AutoCloseOutputStream? = null
-        var decoder: AudioFrameDecoder? = null
-        var stream: ActiveAudioStream? = null
+    private suspend fun runVoipCallSession(svc: ICarDisplayService) {
+        val link = VoiceLink(svc, UID_PRESET_VOICE_COMMUNICATION)
         var encoder: AudioFrameEncoder? = null
 
         try {
-            decoder = AudioFrameDecoder(fmt) { pcm -> runCatching { micOut?.write(pcm) } }
-            micPipe = svc.openMicInjection(UID_PRESET_VOICE_COMMUNICATION, decoder.outputSampleRate, 1)
-                ?: return
-            micOut = ParcelFileDescriptor.AutoCloseOutputStream(micPipe)
-
-            val opened = openStreamSafely(
-                request = AudioStreamRequest(
-                    type = choice.type,
-                    audioType = choice.audioType,
-                    format = fmt,
-                    audioLatencyMs = VOICE_LATENCY_MS,
-                    wantMicrophone = true
-                ),
-                onMicFrame = { packet -> decoder.decode(packet.payload) }
-            ) ?: return
-            stream = opened
-            encoder = AudioFrameEncoder(fmt) { frame -> opened.downlink.submitFrame(frame) }
+            if (!link.open(telephonyChoices) || !link.hasMic) return
+            val fmt = link.format
+            val stream = link.stream
+            val downlinkPfd = openCaptureSafely(svc, CHANNEL_VOIP_DOWNLINK, fmt.sampleRate, fmt.channels) ?: return
+            encoder = AudioFrameEncoder(fmt) { frame -> stream.downlink.submitFrame(frame) }
             runCatching {
                 control.sendModesChanged(
                     audioEntity = CarPlayAudio.ENTITY_CONTROLLER,
@@ -514,13 +561,8 @@ class CarAudioController(
             log("VoIP call audio stopped: ${e.message}")
         } finally {
             encoder?.close()
-            stream?.let { closeStreamSafely(it) }
-            runCatching { micOut?.close() }
-            runCatching { micPipe?.close() }
-            decoder?.close()
-            runCatching { downlinkPfd.close() }
+            withContext(NonCancellable) { link.close() }
             runCatching { svc.closeAudioCapture(CHANNEL_VOIP_DOWNLINK) }
-            runCatching { svc.closeMicInjection() }
             runCatching {
                 withContext(NonCancellable) {
                     control.sendModesChanged(
@@ -577,6 +619,7 @@ class CarAudioController(
                 runCatching { svc.closeAudioCapture(CHANNEL_MEDIA) }
                 runCatching { svc.closeAudioCapture(CHANNEL_PROMPTS) }
                 runCatching { svc.closeAudioCapture(CHANNEL_VOIP_DOWNLINK) }
+                runCatching { svc.closeAudioCapture(CHANNEL_ASSISTANT) }
                 runCatching { svc.closeMicInjection() }
             }
         }
@@ -598,7 +641,11 @@ class CarAudioController(
         const val CHANNEL_MEDIA = 0
         const val CHANNEL_PROMPTS = 1
         const val CHANNEL_VOIP_DOWNLINK = 2
+        const val CHANNEL_ASSISTANT = 3
         const val UID_PRESET_VOICE_COMMUNICATION = -1
+
+        const val VOCODER_INFO = "vocoderInfo"
+        const val VOCODER_RATE = 16_000
 
         const val MEDIA_LATENCY_MS = 1000
         const val VOICE_LATENCY_MS = 240

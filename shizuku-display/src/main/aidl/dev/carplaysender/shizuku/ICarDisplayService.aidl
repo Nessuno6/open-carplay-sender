@@ -61,7 +61,7 @@ interface ICarDisplayService {
     @nullable MediaSession.Token mediaSession() = 9;
 
     /**
-     * Registers a LOOP_BACK audio capture policy for [channel] (0=media, 1=prompts, 2=voip) and
+     * Registers a LOOP_BACK audio capture policy for [channel] (0=media, 1=prompts, 2=voip, 3=anything else an assistant plays) and
      * returns the read end of a pipe carrying 16-bit LE PCM at [sampleRate] Hz with [channels].
      */
     @nullable ParcelFileDescriptor openAudioCapture(int channel, int sampleRate, int channels) = 12;

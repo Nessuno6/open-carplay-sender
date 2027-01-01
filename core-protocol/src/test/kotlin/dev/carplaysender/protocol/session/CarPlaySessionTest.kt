@@ -392,6 +392,28 @@ class CarPlaySessionTest {
     }
 
     @Test
+    fun `a car with one main channel takes speech once the music is closed`() = runBlocking {
+        receiver.oneMainStream = true
+        val delegate = Delegate()
+        val running = async(Dispatchers.Default) { session(delegate).run("127.0.0.1", receiver.port) }
+        val (_, control) = withTimeout(10_000) { delegate.controlReady.await() }
+        val speech = AudioStreamRequest(CarPlayAudio.STREAM_MAIN, CarPlayAudio.TYPE_SPEECH, AudioFormatSpec.OPUS_48K_MONO, 240, wantMicrophone = true, vocoderRate = 16_000)
+
+        val music = control.openAudioStream(AudioStreamRequest(CarPlayAudio.STREAM_MEDIA, CarPlayAudio.TYPE_MEDIA, AudioFormatSpec.AAC_LC_48K_STEREO, 1000))!!
+        val refusal = runCatching { control.openAudioStream(speech) { } }.exceptionOrNull()
+        assertEquals(400, (refusal as RtspStatusException).status)
+
+        control.closeAudioStream(music)
+        val open = control.openAudioStream(speech) { }
+        assertTrue(open != null, "accepted after the music is closed")
+        val asked = generateSequence { receiver.setups.next() }.first { it.int("type") == CarPlayAudio.STREAM_MAIN }
+        assertEquals(PlistValue.PReal(16_000.0), asked.dict("vocoderInfo")?.get("sampleRate"))
+
+        receiver.endSession()
+        withTimeout(5_000) { running.await() }
+    }
+
+    @Test
     fun `the car's night look is known from its description`() = runBlocking {
         fun night(value: PlistValue?) = ReceiverInfo.nightMode(PlistValue.PDict(if (value == null) emptyMap() else mapOf("nightMode" to value)))
         assertEquals(true, night(PlistValue.PBool(true)))

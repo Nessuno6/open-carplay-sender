@@ -53,6 +53,7 @@ class CarDisplayService(private val base: Context) : ICarDisplayService.Stub() {
     private val mediaManager: MediaSessionManager? by lazy(::connectToMedia)
     private val audioManager = shell.getSystemService(AudioManager::class.java)
     private val audioBridge = CarAudioBridge(shell)
+    private val playerWatch = PlayerWatch(shell)
     private val injectInputEvent = InputManager::class.java.getMethod("injectInputEvent", InputEvent::class.java, Int::class.java)
     private val setDisplayId = InputEvent::class.java.getMethod("setDisplayId", Int::class.java)
     private var display: VirtualDisplay? = null
@@ -335,6 +336,7 @@ class CarDisplayService(private val base: Context) : ICarDisplayService.Stub() {
         displayId: Int, packageName: String, className: String, action: String, listener: String, bounds: Rect, screenshot: Boolean
     ): Boolean = reporting("startAssistant") {
         checkNotNull(find(displayId)) { "The car display is gone" }
+        playerWatch.start()
         when {
             action.isNotEmpty() -> startOtherAssistant(displayId, ComponentName(packageName, className), action, listener, bounds)
             screenshot -> startAssistant(displayId, packageName, className, bounds)

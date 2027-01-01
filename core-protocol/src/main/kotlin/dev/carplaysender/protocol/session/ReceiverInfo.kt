@@ -30,7 +30,8 @@ class ReceiverInfo(
     val audioFormats: List<AudioFormatEntry> = emptyList(),
     val audioLatencies: List<AudioLatencyEntry> = emptyList(),
     val keepAliveSendStatsAsBody: Boolean = false,
-    val keepAliveLowPower: Boolean = false
+    val keepAliveLowPower: Boolean = false,
+    val extendedFeatures: Set<String> = emptySet()
 ) {
     val hidDeviceCount: Int get() = hidDevices.size
     val supportsAudio: Boolean get() = audioFormats.isNotEmpty()
@@ -54,22 +55,28 @@ class ReceiverInfo(
      * When the head unit offers microphone input on that entry, chooses a single format bit present
      * in both output and input masks so both directions share the same codec and sample rate.
      */
-    fun selectVoiceStream(audioType: String): AudioStreamChoice? {
-        val types = listOf(audioType, CarPlayAudio.TYPE_DEFAULT, CarPlayAudio.TYPE_COMPATIBILITY)
-        for (candidate in types) {
+    fun selectVoiceStream(audioType: String): AudioStreamChoice? = voiceStreams(audioType).firstOrNull()
+
+    /**
+     * Every way to open that stream, best first, for cars that refuse one they listed: first those with
+     * a microphone, or if there is none, those without.
+     */
+    fun voiceStreams(audioType: String): List<AudioStreamChoice> {
+        for (candidate in listOf(audioType, CarPlayAudio.TYPE_DEFAULT, CarPlayAudio.TYPE_COMPATIBILITY)) {
             val entry = audioFormats.firstOrNull {
                 it.type == CarPlayAudio.STREAM_MAIN && it.audioType.equals(candidate, ignoreCase = true)
             } ?: continue
-            if (entry.inputFormats != 0L) {
-                val common = entry.outputFormats and entry.inputFormats
-                val fmt = AudioFormatSpec.VOICE_PREFERENCE.firstOrNull { (common and it.bit) != 0L }
-                if (fmt != null) return AudioStreamChoice(CarPlayAudio.STREAM_MAIN, audioType, fmt, supportsMic = true)
+            for (mask in listOf(entry.outputFormats and entry.inputFormats, entry.outputFormats)) {
+                val formats = AudioFormatSpec.VOICE_PREFERENCE.filter { (mask and it.bit) != 0L }
+                val withMic = mask != 0L && mask and entry.inputFormats == mask
+                if (formats.isNotEmpty()) return formats.map { AudioStreamChoice(CarPlayAudio.STREAM_MAIN, audioType, it, supportsMic = withMic) }
             }
-            val outOnly = AudioFormatSpec.VOICE_PREFERENCE.firstOrNull { (entry.outputFormats and it.bit) != 0L }
-            if (outOnly != null) return AudioStreamChoice(CarPlayAudio.STREAM_MAIN, audioType, outOnly, supportsMic = false)
         }
-        return null
+        return emptyList()
     }
+
+    /** What the car offers, for the log. */
+    fun describeAudio(): String = audioFormats.joinToString { "${it.type}/${it.audioType} out=0x%x in=0x%x".format(it.outputFormats, it.inputFormats) }.ifEmpty { "none" }
 
     private fun pickOutput(streamType: Long, audioTypes: List<String>, preference: List<AudioFormatSpec>): AudioStreamChoice? {
         for (candidate in audioTypes) {
@@ -213,7 +220,8 @@ class ReceiverInfo(
                 audioFormats = audioFormats,
                 audioLatencies = audioLatencies,
                 keepAliveSendStatsAsBody = info.bool("keepAliveSendStatsAsBody") ?: false,
-                keepAliveLowPower = info.bool("keepAliveLowPower") ?: false
+                keepAliveLowPower = info.bool("keepAliveLowPower") ?: false,
+                extendedFeatures = info.array("extendedFeatures").orEmpty().filterIsInstance<PlistValue.PString>().map { it.value }.toSet()
             )
         }
 

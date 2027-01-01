@@ -54,6 +54,7 @@ internal class CarAudioBridge(private val shell: Context) {
                 AudioAttributes.USAGE_VOICE_COMMUNICATION,
                 AudioAttributes.USAGE_VOICE_COMMUNICATION_SIGNALLING
             )
+            CHANNEL_ASSISTANT -> intArrayOf()
             else -> throw IllegalArgumentException("Unknown audio capture channel $channel")
         }
 
@@ -62,6 +63,13 @@ internal class CarAudioBridge(private val shell: Context) {
         for (usage in usages) {
             val attrs = AudioAttributes.Builder().setUsage(usage).build()
             addRule.invoke(ruleBuilder, attrs, RULE_MATCH_ATTRIBUTE_USAGE)
+        }
+        if (channel == CHANNEL_ASSISTANT) {
+            // The first matching mix wins, so this gets only what the others do not take, such as speech marked as a call.
+            val uids = ASSISTANTS.mapNotNull { runCatching { shell.packageManager.getPackageUid(it, 0) }.getOrNull() }.distinct()
+            require(uids.isNotEmpty()) { "No assistant installed" }
+            val addMixRule = ruleBuilder.javaClass.getMethod("addMixRule", Int::class.java, Any::class.java)
+            for (uid in uids) addMixRule.invoke(ruleBuilder, RULE_MATCH_UID, uid)
         }
         val rule = ruleBuilder.javaClass.getMethod("build").invoke(ruleBuilder)!!
 
@@ -412,6 +420,9 @@ internal class CarAudioBridge(private val shell: Context) {
         const val CHANNEL_MEDIA = 0
         const val CHANNEL_PROMPTS = 1
         const val CHANNEL_VOIP_DOWNLINK = 2
+        const val CHANNEL_ASSISTANT = 3
+
+        private val ASSISTANTS = listOf("com.google.android.googlequicksearchbox", "com.google.android.apps.bard", "com.samsung.android.bixby.agent")
 
         private const val TAG = "CarAudioBridge"
         private const val MIX_ROLE_PLAYERS = 0

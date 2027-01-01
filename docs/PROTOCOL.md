@@ -376,6 +376,10 @@ The SETUP entry holds `type`, `audioType`, `audioFormat`, `streamConnectionID` a
 
 The app prefers AAC-LC for media and Opus for voice, and uses PCM if nothing better is offered. AAC frames have no ADTS header. PCM is 16-bit **big-endian**.
 
+### One main channel
+
+Music (type 102) and speech (type 100) share the car's main sound. A Mini (EntryEVO) answered `400` to five of five SETUPs for speech while music was open. So the app closes the music first, waits for the answer, opens speech, and opens the music again afterwards. Type 101 is separate and stays as it is. If the car still refuses, the app goes on to the next format the car listed, and then tries again with `vocoderInfo` if the car lists that in `extendedFeatures`. Status: **Unit-tested**, and how another phone-side project treats BMW units.
+
 ### Packet format
 
 Both directions use the same layout, with one audio frame per packet:

@@ -166,6 +166,17 @@ class AudioProtocolTest {
         assertNull(noAudio.selectVoiceStream(CarPlayAudio.TYPE_SPEECH))
     }
 
+    @Test
+    fun `every way to open speech is known, for cars that refuse the first`() {
+        val info = ReceiverInfo.parse(diplayInfo(listOf(fmt(100, "compatibility", 0x50, 0x50), fmt(100, "speechRecognition", 0x70000040, 0x30000040))))
+        val speech = info.voiceStreams(CarPlayAudio.TYPE_SPEECH)
+        assertEquals(listOf(AudioFormatSpec.OPUS_24K_MONO, AudioFormatSpec.OPUS_16K_MONO, AudioFormatSpec.PCM_24K_MONO), speech.map { it.format })
+        assertTrue(speech.all { it.supportsMic && it.audioType == CarPlayAudio.TYPE_SPEECH })
+        val calls = info.voiceStreams(CarPlayAudio.TYPE_TELEPHONY)
+        assertEquals(listOf(AudioFormatSpec.PCM_24K_MONO, AudioFormatSpec.PCM_16K_MONO), calls.map { it.format })
+        assertEquals("100/compatibility out=0x50 in=0x50, 100/speechRecognition out=0x70000040 in=0x30000040", info.describeAudio())
+    }
+
     private fun fmt(type: Long, audioType: String, out: Long, input: Long): PDict {
         val map = linkedMapOf(
             "type" to PInt(type),

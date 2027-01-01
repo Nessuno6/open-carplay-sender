@@ -411,6 +411,7 @@ class CarPlaySession(
                         ReceiverInfo.parseWithFallbackDisplay(mergedInfoPlist, FALLBACK_DISPLAY)
                     }
                     info.rejectedHidDevices.forEach { log.info("HID", "Unusable input device $it") }
+                    log.info("INFO", "Audio formats: ${info.describeAudio()}")
                     // Some cars, such as a Mini, say this only here and send setNightMode when it changes.
                     ReceiverInfo.nightMode(mergedInfoPlist)?.let { night ->
                         log.info("INFO", "Night mode: $night")
@@ -726,6 +727,7 @@ class CarPlaySession(
         if (request.type == CarPlayAudio.STREAM_MEDIA) {
             entry["spf"] = PlistValue.PInt(request.format.samplesPerPacket.toLong())
         }
+        request.vocoderRate?.let { entry["vocoderInfo"] = PlistValue.PDict(mapOf("sampleRate" to PlistValue.PReal(it.toDouble()))) }
         if (micPort != null) {
             entry["input"] = PlistValue.PBool(true)
             entry["dataPort"] = PlistValue.PInt(micPort.toLong())

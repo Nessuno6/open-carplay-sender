@@ -55,6 +55,11 @@ class MockReceiver(private val setupCode: String = "3939") : AutoCloseable {
     @Volatile var acceptIap2Tunnel: Boolean = false
     /** When true, runs an iAP2 handshake over legacy RTSP iAPSendMessage commands (BMW/Mini EntryEVO). */
     @Volatile var acceptIap2OverCommand: Boolean = false
+    /** Answers 400 to speech while music is open, and the other way round, as a Mini does. */
+    @Volatile var oneMainStream: Boolean = false
+    private val openMainStreams = java.util.Collections.synchronizedSet(mutableSetOf<Long>())
+    val setups = LinkedBlockingQueue<PDict>()
+
     /** What /info says about it; null leaves it out. */
     @Volatile var nightMode: Boolean? = null
     /** When true, omits displays/hid/audio from unauthenticated GET /info (matches BMW/Mini EntryEVO). */
@@ -130,6 +135,11 @@ class MockReceiver(private val setupCode: String = "3939") : AutoCloseable {
                     socket.getOutputStream().write(cipher?.encrypt(forbidden) ?: forbidden)
                     continue
                 }
+                if (request.method == "SETUP" && refuses(request)) {
+                    val refused = "RTSP/1.0 400 Bad Request\r\nCSeq: ${request.cSeq}\r\nContent-Length: 0\r\n\r\n".toByteArray()
+                    socket.getOutputStream().write(cipher?.encrypt(refused) ?: refused)
+                    continue
+                }
                 val body = when {
                     path == "/info" -> {
                         val reqDict = if (request.body.isNotEmpty()) BplistDecoder.decode(request.body) as? PDict else null
@@ -155,6 +165,7 @@ class MockReceiver(private val setupCode: String = "3939") : AutoCloseable {
                             val dict = BplistDecoder.decode(request.body) as? PDict
                             dict?.array("streams").orEmpty().filterIsInstance<PDict>()
                                 .mapNotNull { it.int("type") }
+                                .onEach(openMainStreams::remove)
                                 .forEach(tornDownStreams::add)
                         }
                         ByteArray(0)
@@ -199,6 +210,14 @@ class MockReceiver(private val setupCode: String = "3939") : AutoCloseable {
         }
         nightMode?.let { base["nightMode"] = PlistValue.PBool(it) }
         return PDict(base)
+    }
+
+    private fun refuses(request: RtspRequest): Boolean {
+        val stream = (BplistDecoder.decode(request.body) as PDict).array("streams")?.single() as PDict? ?: return false
+        setups.add(stream)
+        val type = stream.int("type")
+        if (!oneMainStream || type != 100L && type != 102L) return false
+        return openMainStreams.isNotEmpty() || !openMainStreams.add(type)
     }
 
     private fun setup(socket: Socket, request: RtspRequest): PDict {
