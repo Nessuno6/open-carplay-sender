@@ -17,6 +17,13 @@ An open-source Android-to-CarPlay sender with a Samsung One UI–styled car laun
 - Android 12+ (API 31+)
 - [Shizuku](https://shizuku.rikka.app/) running for virtual car display + freeform app windows + audio capture/mic injection (falls back cleanly to the built-in dashboard if Shizuku is unavailable).
 
+## Reporting a problem
+
+In the app, open **Settings → Diagnostics → Report a problem**. It saves a log file to Downloads and opens a GitHub issue with your app and phone details filled in; attach the file there. Without a GitHub account, use **Share logs** instead.
+
+- Shared logs are cleaned first: network, car and device names, hardware addresses and IDs become placeholders such as `<MAC-1>`. Issues are public, so please still look through the file.
+- **Save logs** is on by default. Turn it off to keep new session and crash logs from being written to the phone. Logs saved earlier stay until you choose **Clear saved logs**.
+
 ## Building
 
 ```bash

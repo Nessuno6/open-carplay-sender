@@ -28,6 +28,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Switch
@@ -67,6 +68,7 @@ import dev.carplaysender.dashboard.oneui.OneUiListRow
 import dev.carplaysender.dashboard.oneui.OneUiNavIconMotion
 import dev.carplaysender.dashboard.oneui.OneUiNavItem
 import dev.carplaysender.dashboard.oneui.OneUiSectionLabel
+import dev.carplaysender.dashboard.oneui.OneUiTextButton
 import dev.carplaysender.dashboard.oneui.RecoilKind
 import dev.carplaysender.dashboard.oneui.recoilClickable
 import dev.carplaysender.protocol.api.DiscoveredReceiver
@@ -113,13 +115,17 @@ fun SenderScreen(
     onDownloadUpdate: () -> Unit,
     onCopyLog: () -> Unit,
     onShareLogs: () -> Unit,
-    onClearLogs: () -> Unit
+    onClearLogs: () -> Unit,
+    saveLogs: Boolean,
+    onSaveLogs: (Boolean) -> Unit,
+    onReportProblem: () -> Unit
 ) {
     var address by rememberSaveable { mutableStateOf("") }
     var btMacDraft by rememberSaveable(phoneBluetoothAddress) { mutableStateOf(phoneBluetoothAddress.orEmpty()) }
     var selectedTabIndex by rememberSaveable {
         mutableIntStateOf(if (target != null || lastVehicle != null) SenderTab.Last.ordinal else SenderTab.Cars.ordinal)
     }
+    var confirmReport by rememberSaveable { mutableStateOf(false) }
     val selectedTab = SenderTab.entries[selectedTabIndex.coerceIn(0, SenderTab.entries.lastIndex)]
     val scope = rememberCoroutineScope()
     val hazeState = remember { HazeState() }
@@ -372,6 +378,32 @@ fun SenderScreen(
         item(key = "settings-diagnostics") {
             OneUiSectionLabel("Diagnostics")
             OneUiCardGroup {
+                OneUiListRow(
+                    title = "Save logs",
+                    summary = if (saveLogs) {
+                        "Session and crash logs are kept on this phone"
+                    } else {
+                        "New logs are lost when the app closes, and crashes are not recorded"
+                    },
+                    showDivider = true,
+                    trailing = {
+                        Switch(
+                            checked = saveLogs,
+                            onCheckedChange = onSaveLogs,
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.White,
+                                checkedTrackColor = OneUi.colors.accent
+                            )
+                        )
+                    },
+                    onClick = { onSaveLogs(!saveLogs) }
+                )
+                OneUiListRow(
+                    title = "Report a problem",
+                    summary = "Open a GitHub issue and attach a cleaned log",
+                    showDivider = true,
+                    onClick = { confirmReport = true }
+                )
                 if (lastCrashSummary != null) {
                     OneUiListRow(
                         title = "Crash log saved",
@@ -381,14 +413,14 @@ fun SenderScreen(
                     )
                 }
                 OneUiListRow(
-                    title = "Share saved logs",
-                    summary = "Export session and crash logs as a text file",
+                    title = "Share logs",
+                    summary = "Send a cleaned text file with another app",
                     showDivider = true,
                     onClick = onShareLogs
                 )
                 OneUiListRow(
-                    title = "Copy saved logs",
-                    summary = "Copy full session and crash trace to clipboard",
+                    title = "Copy logs",
+                    summary = "Copy the cleaned session and crash log to the clipboard",
                     showDivider = true,
                     onClick = onCopyLog
                 )
@@ -412,6 +444,21 @@ fun SenderScreen(
             SenderTab.Cars -> carsTabContent()
             SenderTab.Settings -> settingsTabContent(includeLog = includeLogInSettings)
         }
+    }
+
+    if (confirmReport) {
+        ReportProblemDialog(
+            saveLogs = saveLogs,
+            onDismiss = { confirmReport = false },
+            onShare = {
+                confirmReport = false
+                onShareLogs()
+            },
+            onOpenGitHub = {
+                confirmReport = false
+                onReportProblem()
+            }
+        )
     }
 
     BoxWithConstraints(Modifier.fillMaxSize().background(OneUi.colors.background)) {
@@ -492,6 +539,32 @@ fun SenderScreen(
             }
         }
     }
+}
+
+@Composable
+private fun ReportProblemDialog(saveLogs: Boolean, onDismiss: () -> Unit, onShare: () -> Unit, onOpenGitHub: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = OneUi.colors.surface,
+        titleContentColor = OneUi.colors.onSurface,
+        textContentColor = OneUi.colors.onSurfaceVariant,
+        title = { Text("Report a problem") },
+        text = {
+            Text(
+                "A log file is saved to Downloads and GitHub opens. Attach the file there and describe what happened.\n\n" +
+                    "GitHub issues are public. Names, hardware addresses and IDs are removed from the log, " +
+                    "but please look through it first." +
+                    if (saveLogs) "" else "\n\nSave logs is off, so only recent activity is included."
+            )
+        },
+        confirmButton = { OneUiTextButton("Open GitHub", onClick = onOpenGitHub) },
+        dismissButton = {
+            Row {
+                OneUiTextButton("Cancel", onClick = onDismiss)
+                OneUiTextButton("Share instead", onClick = onShare)
+            }
+        }
+    )
 }
 
 /** Adaptive left navigation rail/drawer for medium (>=600dp) and expanded (>=840dp) widths (references/09 §2). */
