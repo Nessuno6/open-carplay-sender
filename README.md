@@ -79,6 +79,7 @@ Music and navigation prompts do, with Shizuku running. Gemini with the car's mic
 
 - Going back to a Mini's own screen and returning to CarPlay
 - Internet calls, such as WhatsApp, through the car
+- Normal phone calls over the car's Bluetooth while CarPlay runs
 - Assistants while the phone is locked
 - Other BMW and Mini units (NBT Evo, EntryNav2)
 
@@ -88,10 +89,14 @@ Music and navigation prompts do, with Shizuku running. Gemini with the car's mic
 - Stop sending the same song details to the car several times.
 - Support older units that need Apple's older pairing method (MFi-SAP), if any turn up.
 
+**Maybe later**
+
+- Normal phone calls through CarPlay. The app leaves them to the car's Bluetooth for now, because Android makes it hard to send your voice from the car's microphone into a phone call.
+
 **Not planned**
 
 - CarPlay over USB
-- Normal phone calls through CarPlay. They stay on the car's Bluetooth.
+- CarPlay Ultra. It needs a car made for it, and hardly any exist yet.
 
 ## Reporting a problem
 
