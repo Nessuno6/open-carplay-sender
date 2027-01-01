@@ -12,6 +12,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -34,7 +35,11 @@ import dev.carplaysender.shizuku.ShizukuAccess
 import dev.carplaysender.shizuku.ShizukuState
 import dev.carplaysender.transport.BluetoothBootstrapLink
 import dev.carplaysender.transport.NsdReceiverDiscovery
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 
 data class PairedDevice(val name: String, val address: String, val isHeadUnit: Boolean)
 
@@ -91,6 +96,7 @@ class MainActivity : ComponentActivity() {
                 val updateState by updater.state.collectAsStateWithLifecycle()
                 val shizukuState by shizuku.state.collectAsStateWithLifecycle()
                 val lastCrashSummary by diagnostics.lastCrashSummary.collectAsStateWithLifecycle()
+                val saveLogs by diagnostics.savingEnabled.collectAsStateWithLifecycle()
                 SenderScreen(
                     stage = stage,
                     target = target,
@@ -134,16 +140,15 @@ class MainActivity : ComponentActivity() {
                             updater.downloadAndInstall(this)
                         }
                     },
-                    onCopyLog = {
-                        val text = diagnostics.buildFullReportText(log)
-                        getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("CarPlay diagnostic logs", text))
-                        Toast.makeText(this, "Saved logs copied to clipboard", Toast.LENGTH_SHORT).show()
-                    },
-                    onShareLogs = { shareDiagnosticLogs(log) },
+                    onCopyLog = ::copyDiagnosticLogs,
+                    onShareLogs = { shareDiagnosticLogs() },
                     onClearLogs = {
                         controller.clearLogs()
                         Toast.makeText(this, "Saved logs cleared", Toast.LENGTH_SHORT).show()
-                    }
+                    },
+                    saveLogs = saveLogs,
+                    onSaveLogs = diagnostics::setSavingEnabled,
+                    onReportProblem = ::reportProblem
                 )
             }
         }
@@ -162,20 +167,70 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun shareDiagnosticLogs(liveLog: List<dev.carplaysender.protocol.api.ProtocolLogEntry>) {
-        runCatching {
-            val file = diagnostics.exportShareFile(liveLog)
-            val uri = FileProvider.getUriForFile(this, "${BuildConfig.APPLICATION_ID}.fileprovider", file)
-            val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                type = "text/plain"
-                putExtra(Intent.EXTRA_SUBJECT, "CarPlay Sender logs (${BuildConfig.VERSION_NAME})")
-                putExtra(Intent.EXTRA_STREAM, uri)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-            startActivity(Intent.createChooser(shareIntent, "Share diagnostic logs"))
-        }.onFailure { err ->
-            Toast.makeText(this, "Could not share logs: ${err.message}", Toast.LENGTH_SHORT).show()
+    private fun copyDiagnosticLogs() = withLogs("copy logs") {
+        val names = namesToRemove()
+        val details = reportDetails()
+        val text = withContext(Dispatchers.IO) { diagnostics.buildFullReportText(controller.log.value, details, names) }
+        getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("CarPlay diagnostic logs", text))
+        Toast.makeText(this@MainActivity, "Logs copied to clipboard", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun shareDiagnosticLogs() = withLogs("share logs") {
+        val file = exportLogs()
+        val uri = FileProvider.getUriForFile(this@MainActivity, "${BuildConfig.APPLICATION_ID}.fileprovider", file)
+        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, "CarPlay Sender logs (${BuildConfig.VERSION_NAME})")
+            putExtra(Intent.EXTRA_STREAM, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
+        startActivity(Intent.createChooser(shareIntent, "Share diagnostic logs"))
+    }
+
+    /** Saves the log where a browser can pick it, then opens a prefilled GitHub issue. */
+    private fun reportProblem() = withLogs("open the report") {
+        val file = exportLogs()
+        withContext(Dispatchers.IO) { ProblemReport.saveToDownloads(this@MainActivity, file) }
+        Toast.makeText(this@MainActivity, "Attach ${file.name} from Downloads", Toast.LENGTH_LONG).show()
+        startActivity(Intent(Intent.ACTION_VIEW, ProblemReport.issueUrl()))
+    }
+
+    private suspend fun exportLogs(): File {
+        val names = namesToRemove()
+        val details = reportDetails()
+        return withContext(Dispatchers.IO) { diagnostics.exportShareFile(controller.log.value, details, names) }
+    }
+
+    private fun withLogs(what: String, block: suspend () -> Unit) {
+        lifecycleScope.launch {
+            try {
+                block()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Toast.makeText(this@MainActivity, "Could not $what: ${e.message}", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    /** Names of the user's own devices, which could appear in log lines the redactor does not know. */
+    private fun namesToRemove(): List<String> = buildList {
+        paired?.forEach { add(it.name) }
+        receivers.forEach { add(it.name) }
+        controller.lastVehicle.value?.let { add(it.name) }
+        controller.target.value?.takeIf { it != Target.PairNewCar }?.let { add(it.name) }
+        Settings.Global.getString(contentResolver, Settings.Global.DEVICE_NAME)?.let { add(it) }
+    }
+
+    private fun reportDetails(): List<String> {
+        val missing = (REQUIRED + OPTIONAL).filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+            .map { it.substringAfterLast('.') }
+        return listOf(
+            "Shizuku: ${shizuku.state.value::class.simpleName}",
+            "Missing permissions: ${missing.joinToString().ifEmpty { "none" }}",
+            "Wait for car to connect: ${if (controller.listenOnlyBluetooth.value) "on" else "off"}",
+            "Stage: ${controller.stage.value::class.simpleName}"
+        )
     }
 
     private fun startPairNewCar() {

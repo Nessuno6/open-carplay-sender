@@ -25,7 +25,6 @@ import android.os.Bundle
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.Process
-import android.util.Log
 import android.view.Display
 import android.view.InputEvent
 import android.view.KeyEvent
@@ -54,6 +53,10 @@ class CarDisplayService(private val base: Context) : ICarDisplayService.Stub() {
     private val setDisplayId = InputEvent::class.java.getMethod("setDisplayId", Int::class.java)
     private var display: VirtualDisplay? = null
 
+    init {
+        ServiceLog.i(TAG, "Service started as uid ${Process.myUid()} on API ${Build.VERSION.SDK_INT}")
+    }
+
     @Synchronized
     override fun createDisplay(name: String, width: Int, height: Int, densityDpi: Int, surface: Surface?): Int = reporting("createDisplay") {
         release()
@@ -62,7 +65,7 @@ class CarDisplayService(private val base: Context) : ICarDisplayService.Stub() {
         val created = manager.createVirtualDisplay(name, width, height, densityDpi, surface, flags())
         display = created
         showKeyboardOn(created.display.displayId)
-        created.display.displayId.also { Log.i(TAG, "Created display $it: ${width}x$height at $densityDpi dpi") }
+        created.display.displayId.also { ServiceLog.i(TAG, "Created display $it: ${width}x$height at $densityDpi dpi") }
     }
 
     /** Without this, tapping a text field on the car display opens the keyboard on the phone. */
@@ -73,7 +76,7 @@ class CarDisplayService(private val base: Context) : ICarDisplayService.Stub() {
             Class.forName("android.view.IWindowManager").getMethod("setDisplayImePolicy", Int::class.java, Int::class.java)
                 .invoke(windows, displayId, IME_POLICY_LOCAL)
         } catch (e: ReflectiveOperationException) {
-            Log.w(TAG, "The keyboard will open on the phone", e) // inconvenient, but the display still works
+            ServiceLog.w(TAG, "The keyboard will open on the phone", e) // inconvenient, but the display still works
         }
     }
 
@@ -94,7 +97,7 @@ class CarDisplayService(private val base: Context) : ICarDisplayService.Stub() {
         val displayId = current.display.displayId
         val removed = removeDisplayTasks(displayId)
         if (removed > 0) {
-            Log.i(TAG, "Removed $removed task(s) from virtual display $displayId before release")
+            ServiceLog.i(TAG, "Removed $removed task(s) from virtual display $displayId before release")
             runCatching { Thread.sleep(80L) }
         }
         current.release()
@@ -117,7 +120,7 @@ class CarDisplayService(private val base: Context) : ICarDisplayService.Stub() {
         for (task in currentTasks) {
             val ok = runCatching { removeTask.invoke(service, task.taskId) as? Boolean ?: false }.getOrDefault(false)
             if (ok) removed++
-            Log.i(TAG, "removeTask(${task.taskId}, ${task.component?.packageName}) -> $ok")
+            ServiceLog.i(TAG, "removeTask(${task.taskId}, ${task.component?.packageName}) -> $ok")
         }
         return removed
     }
@@ -148,7 +151,7 @@ class CarDisplayService(private val base: Context) : ICarDisplayService.Stub() {
                 resizeTask(it.taskId, bounds)
             }
         }
-        result.also { Log.i(TAG, "Launched $packageName on $displayId at ${bounds ?: "full screen"}: $it") }
+        result.also { ServiceLog.i(TAG, "Launched $packageName on $displayId at ${bounds ?: "full screen"}: $it") }
     }
 
     /** Context.startActivity would name this app's package as the caller, which uid 2000 may not do. */
@@ -278,11 +281,11 @@ class CarDisplayService(private val base: Context) : ICarDisplayService.Stub() {
         }
         android.app.SearchManager::class.java.getMethod("launchAssist", android.os.Bundle::class.java)
             .invoke(searchManager, args)
-        Log.i(TAG, "Triggered system assistant via SearchManager.launchAssist")
+        ServiceLog.i(TAG, "Triggered system assistant via SearchManager.launchAssist")
         true
     } catch (e: Exception) {
         val cause = (e as? InvocationTargetException)?.targetException ?: e
-        Log.w(TAG, "SearchManager.launchAssist unavailable, falling back to VOICE_COMMAND: $cause")
+        ServiceLog.w(TAG, "SearchManager.launchAssist unavailable, falling back to VOICE_COMMAND: $cause")
         false
     }
 
@@ -342,7 +345,7 @@ class CarDisplayService(private val base: Context) : ICarDisplayService.Stub() {
         }
         shell.getSystemService(MediaSessionManager::class.java)
     } catch (e: Exception) {
-        Log.w(TAG, "Music controls are unavailable", e)
+        ServiceLog.w(TAG, "Music controls are unavailable", e)
         null
     }
 
@@ -362,6 +365,8 @@ class CarDisplayService(private val base: Context) : ICarDisplayService.Stub() {
 
     override fun closeMicInjection() =
         reporting("closeMicInjection") { audioBridge.closeMicInjection() }
+
+    override fun setLogSink(sink: ICarLogSink?) = ServiceLog.attach(sink)
 
     override fun bluetoothAddress(): String? = reporting("bluetoothAddress") {
         val secure = runCatching {
@@ -411,7 +416,7 @@ class CarDisplayService(private val base: Context) : ICarDisplayService.Stub() {
         block()
     } catch (e: Exception) {
         val cause = (e as? InvocationTargetException)?.targetException ?: e
-        Log.e(TAG, "$what failed", cause)
+        ServiceLog.e(TAG, "$what failed", cause)
         throw IllegalStateException("$what failed: $cause")
     }
 

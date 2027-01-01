@@ -1,0 +1,67 @@
+name: Bug report
+description: Something does not work (pairing, connection, picture, sound, crash)
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        The easiest way to file this is from the app: **Settings → Diagnostics → Report a problem**. It fills in the phone details and saves a cleaned log to your Downloads folder.
+
+        **This page is public.** Please look through the log before you attach it.
+  - type: input
+    id: car
+    attributes:
+      label: Car and head unit
+      description: Make, model, year and, if you know it, the head unit or wireless adapter.
+      placeholder: 2018 Mini Cooper, NBT Evo
+    validations:
+      required: true
+  - type: textarea
+    id: what_happened
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, and what happened instead?
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Where does it go wrong?
+      options:
+        - Bluetooth pairing
+        - Wi-Fi or connecting to the car
+        - Picture or touch
+        - Sound or microphone
+        - Apps or launcher on the car screen
+        - App crash
+        - Something else
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log file
+      description: Attach `carplay-sender-logs-….txt` from your Downloads folder. Please attach the file; the text is usually too long to paste.
+    validations:
+      required: false
+  - type: input
+    id: app_version
+    attributes:
+      label: App version
+      placeholder: 0.2.0-beta.20
+    validations:
+      required: true
+  - type: input
+    id: phone
+    attributes:
+      label: Phone
+      placeholder: Samsung SM-S928B
+    validations:
+      required: true
+  - type: input
+    id: android_version
+    attributes:
+      label: Android version
+      placeholder: "15 (API 35)"
+    validations:
+      required: true

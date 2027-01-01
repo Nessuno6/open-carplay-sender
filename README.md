@@ -1,6 +1,8 @@
 # Open CarPlay Sender (Beta)
 
-An open-source Android-to-CarPlay sender with a Samsung One UI–styled car launcher, live embedded map home screen, resizable & swappable split screen, full car audio (media, navigation prompts, and Gemini voice assistant with car microphone routing), and in-app beta auto-updates.
+**Use wireless CarPlay with an Android phone, no iPhone needed.** Open CarPlay Sender connects a Samsung Galaxy or other Android phone to a car screen or receiver that supports wireless CarPlay, and shows your Android apps on it.
+
+It is an open-source Android-to-CarPlay sender with a Samsung One UI–styled car launcher, live embedded map home screen, resizable & swappable split screen, full car audio (media, navigation prompts, and Gemini voice assistant with car microphone routing), and in-app beta auto-updates.
 
 > **Status:** Every version is currently flagged as **Beta** (`0.2.0-beta.x`). Tested against wireless CarPlay receivers (including DiPlay on Galaxy Tab S12 Ultra) with BMW/Mini NBT Evo wireless pairing and control-link support.
 
@@ -12,10 +14,47 @@ An open-source Android-to-CarPlay sender with a Samsung One UI–styled car laun
 - **Full car audio + Gemini**: Routes media (AAC-LC @ 48 kHz), prompts/navigation (Opus @ 48 kHz), and assistant speech + car microphone (Opus @ 48 kHz) over CarPlay audio streams.
 - **In-app beta auto-updates**: Checks GitHub Releases (including beta prereleases) automatically every 24 hours via `WorkManager` and on app launch, notifies when a new beta is published, and downloads + installs the APK in-app via `FileProvider`.
 
+## Download
+
+Get the latest APK from [Releases](https://github.com/Nessuno6/open-carplay-sender/releases). After that, the app updates itself.
+
 ## Requirements
 
 - Android 12+ (API 31+)
 - [Shizuku](https://shizuku.rikka.app/) running for virtual car display + freeform app windows + audio capture/mic injection (falls back cleanly to the built-in dashboard if Shizuku is unavailable).
+
+## FAQ
+
+### Can I use CarPlay with an Android phone?
+
+Not with Android alone: CarPlay is made for the iPhone. This app makes the phone act as the sending side of wireless CarPlay, so a CarPlay screen can show Android apps such as Google Maps and your music player.
+
+### Does it need root?
+
+No. It uses [Shizuku](https://shizuku.rikka.app/), which works without root. Without Shizuku you get a simpler built-in dashboard instead of your real apps.
+
+### Does it work with my car?
+
+It is a beta, so please try it and report back. It has been tested against the DiPlay receiver on a tablet. Support for BMW and Mini head units (NBT Evo, EntryNav2) is built in but still being tested in cars. Your car or adapter needs **wireless** CarPlay; a USB-only CarPlay connection is not supported.
+
+### Is it the same as Android Auto?
+
+No. Android Auto needs a car that supports it and only shows apps made for it. This app is for screens that only offer CarPlay, and it shows regular Android apps.
+
+### Which phones does it work on?
+
+Android 12 or newer. The interface follows Samsung One UI, and development happens on Samsung Galaxy phones; other brands may behave differently.
+
+### Does sound and the microphone work?
+
+Yes, with Shizuku running: music, navigation prompts and the Gemini assistant, including the car's microphone.
+
+## Reporting a problem
+
+In the app, open **Settings → Diagnostics → Report a problem**. It saves a log file to Downloads and opens a GitHub issue with your app and phone details filled in; attach the file there. Without a GitHub account, use **Share logs** instead.
+
+- Shared logs are cleaned first: network, car and device names, hardware addresses and IDs become placeholders such as `<MAC-1>`. Issues are public, so please still look through the file.
+- **Save logs** is on by default. Turn it off to keep new session and crash logs from being written to the phone. Logs saved earlier stay until you choose **Clear saved logs**.
 
 ## Building
 
@@ -24,3 +63,9 @@ An open-source Android-to-CarPlay sender with a Samsung One UI–styled car laun
 ```
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the module structure and protocol design.
+
+## License
+
+[MIT](LICENSE). Some icons come from [oneui-icons](https://github.com/thatjoshguy67/oneui-icons), also MIT.
+
+This project is not affiliated with or endorsed by Apple, Samsung, Google or BMW. CarPlay and iPhone are trademarks of Apple Inc.

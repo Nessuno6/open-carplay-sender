@@ -1,0 +1,76 @@
+package dev.carplaysender.app
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class LogRedactorTest {
+    /** Lines in the formats the app really logs. */
+    private val log = """
+        07-01 10:00:00.001 BT info Saved phone Bluetooth address: AA:BB:CC:DD:EE:01
+        07-01 10:00:00.002 BT info Head unit services: 0000110b-0000-1000-8000-00805f9b34fb, 2d8d2466-e14d-451c-88bc-7301abea291a
+        07-01 10:00:00.003 BT received Incoming connection on iAP2 from Anna's Mini
+        07-01 10:00:00.004 IAP2 info Identified MINI03304 [sentByAcc=0x4E0C | rxFromDev=none]
+        07-01 10:00:00.005 IAP2 info Wi-Fi config: ssid='DIRECT-xy Anna' ch=36 bssid=aa:bb:cc:dd:ee:01 sec=2 passLen=12
+        07-01 10:00:00.006 WIFI info Joined DIRECT-xy Anna (local 192.168.5.20, gateway 192.168.5.1)
+        07-01 10:00:00.007 MDNS received UDP: _airplay._tcp 'Anna's iPad' -> 192.168.5.7:7000 [deviceid=AA:BB:CC:DD:EE:02]
+        07-01 10:00:00.008 MDNS received MCAST 192.168.5.7: R PTR=_raop._tcp.local->AABBCCDDEE02@Kitchen, left._raop._tcp.local | SRV=Den TV._airplay._tcp.local->Annas-iPad.local:7000 | ADDR=Annas-iPad.local=fe80::a8bb:ccff:fedd:ee02
+        07-01 10:00:00.009 INFO info Pre-auth: name='MINI03304' model='NBTEVO' serialNumber='WMW123456' pi='6ba7b810-9dad-11d1-80b4-00c04fd430c8' sourceVersion='366.0'
+        07-01 10:00:00.010 MDNS received MCAST x: R TXT=q[pk=00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff]
+        07-01 10:00:00.011 EVENT received requestUI tel:+391234567
+        07-01 10:00:00.012 SESSION info Failed: MINI03304 refused anna@example.com
+    """.trimIndent()
+
+    private val clean = LogRedactor.redact(log)
+
+    @Test
+    fun removesPersonalData() {
+        listOf(
+            "Anna", "MINI03304", "DIRECT-xy", "Kitchen", "left", "Den TV", "AA:BB", "aa:bb", "AABBCCDDEE02", "fe80",
+            "WMW123456", "6ba7b810", "00112233", "+391234567", "example.com"
+        ).forEach { assertFalse("$it is still in:\n$clean", it in clean) }
+    }
+
+    @Test
+    fun keepsWhatDebuggingNeeds() {
+        listOf(
+            "07-01 10:00:00.001", "192.168.5.20", "gateway 192.168.5.1", "192.168.5.7:7000", "ch=36", "passLen=12",
+            "0000110b-0000-1000-8000-00805f9b34fb", "2d8d2466-e14d-451c-88bc-7301abea291a",
+            "_airplay._tcp", "model='NBTEVO'", "sourceVersion='366.0'", "sentByAcc=0x4E0C", "requestUI tel:"
+        ).forEach { assertTrue("$it is missing from:\n$clean", it in clean) }
+        assertEquals(log.lines().size, clean.lines().size)
+    }
+
+    @Test
+    fun sameValueKeepsItsPlaceholder() {
+        val lines = LogRedactor.redact("a AA:BB:CC:DD:EE:01\nb AA:BB:CC:DD:EE:02\nc aa-bb-cc-dd-ee-01").lines()
+        assertEquals(listOf("a <MAC-1>", "b <MAC-2>", "c <MAC-1>"), lines)
+    }
+
+    @Test
+    fun removesKnownNamesButNotPartsOfWordsOrTheModel() {
+        assertEquals(
+            "Connecting <NAME-1>, Annabel, SM-S928B",
+            LogRedactor.redact("Connecting Anna, Annabel, SM-S928B", knownNames = listOf("Anna", "SM-S928B"), keep = listOf("SM-S928B"))
+        )
+    }
+
+    @Test
+    fun removesDestinationsFromFailedLaunches() {
+        assertEquals(
+            "ERROR launch failed: Intent { act=android.intent.action.VIEW dat=google.navigation:<removed> pkg=com.google.android.apps.maps }",
+            LogRedactor.redact("ERROR launch failed: Intent { act=android.intent.action.VIEW dat=google.navigation:q=Via+Roma+1 pkg=com.google.android.apps.maps }")
+        )
+        assertEquals(
+            "opened geo:<removed> and https://maps.example/dir?<removed>",
+            LogRedactor.redact("opened geo:0,0?q=Via+Roma+1 and https://maps.example/dir?destination=Via+Roma")
+        )
+    }
+
+    @Test
+    fun leavesOrdinaryTextAlone() {
+        val text = "=== CRASH 2027-01-01 10:20:30.400 +0100 ===\n\tat dev.carplaysender.app.Foo\$bar$1.invoke(Foo.kt:12)\nSent SYN+ACK seq=43 ack=1 sess=1"
+        assertEquals(text, LogRedactor.redact(text))
+    }
+}

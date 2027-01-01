@@ -12,7 +12,6 @@ import android.media.AudioTrack
 import android.media.MediaRecorder
 import android.os.Binder
 import android.os.ParcelFileDescriptor
-import android.util.Log
 import java.io.IOException
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.TimeUnit
@@ -89,7 +88,7 @@ internal class CarAudioBridge(private val shell: Context) {
         }
         captures[channel] = session
         session.start()
-        Log.i(TAG, "Started audio capture ch=$channel at ${sampleRate}Hz ${channels}ch")
+        ServiceLog.i(TAG, "Started audio capture ch=$channel at ${sampleRate}Hz ${channels}ch")
         readEnd
     }
 
@@ -143,7 +142,7 @@ internal class CarAudioBridge(private val shell: Context) {
         }
         micInjection = session
         session.start()
-        Log.i(TAG, "Started mic injection uid=$uid at ${sampleRate}Hz ${channels}ch")
+        ServiceLog.i(TAG, "Started mic injection uid=$uid at ${sampleRate}Hz ${channels}ch")
         writeEnd
     }
 
@@ -187,9 +186,9 @@ internal class CarAudioBridge(private val shell: Context) {
             activityThreadClass.getDeclaredField("mInitialApplication").apply { isAccessible = true }
                 .set(currentThread, shellApp)
             identityInstalled = true
-            Log.i(TAG, "Installed com.android.shell Application identity on ActivityThread")
+            ServiceLog.i(TAG, "Installed com.android.shell Application identity on ActivityThread")
         } catch (e: Exception) {
-            Log.w(TAG, "Could not set ActivityThread.mInitialApplication", e)
+            ServiceLog.w(TAG, "Could not set ActivityThread.mInitialApplication", e)
         }
     }
 
@@ -210,7 +209,7 @@ internal class CarAudioBridge(private val shell: Context) {
             // Android 17+ keeps LOOP_BACK injector alive across brief pauses without reverting to real mic.
             runCatching {
                 mixBuilderClass.getMethod("setPersistent", Boolean::class.java).invoke(builder, true)
-                Log.i(TAG, "Enabled persistent AudioMix for mic injection")
+                ServiceLog.i(TAG, "Enabled persistent AudioMix for mic injection")
             }
         }
         return mixBuilderClass.getMethod("build").invoke(builder)!!
@@ -290,7 +289,7 @@ internal class CarAudioBridge(private val shell: Context) {
                             else -> {
                                 // Cellular calls can tear down submix captures (ERROR_DEAD_OBJECT = -6).
                                 // Recreate the sink automatically so media resumes once allowed.
-                                Log.w(TAG, "AudioRecord ch=$channel read returned $n; recreating sink")
+                                ServiceLog.w(TAG, "AudioRecord ch=$channel read returned $n; recreating sink")
                                 runCatching { record.stop() }
                                 runCatching { record.release() }
                                 if (!running.get()) break
@@ -302,9 +301,9 @@ internal class CarAudioBridge(private val shell: Context) {
                         }
                     }
                 } catch (e: IOException) {
-                    if (running.get()) Log.i(TAG, "Capture pipe ch=$channel closed: ${e.message}")
+                    if (running.get()) ServiceLog.i(TAG, "Capture pipe ch=$channel closed: ${e.message}")
                 } catch (e: Exception) {
-                    if (running.get()) Log.w(TAG, "Capture ch=$channel ended: ${e.message}")
+                    if (running.get()) ServiceLog.w(TAG, "Capture ch=$channel ended: ${e.message}")
                 } finally {
                     runCatching { record.stop() }
                     runCatching { record.release() }
@@ -370,7 +369,7 @@ internal class CarAudioBridge(private val shell: Context) {
                         val data = queue.poll(STARVE_GUARD_MS, TimeUnit.MILLISECONDS) ?: silence
                         val written = track.write(data, 0, data.size)
                         if (written < 0) {
-                            Log.w(TAG, "AudioTrack mic write returned $written; recreating source")
+                            ServiceLog.w(TAG, "AudioTrack mic write returned $written; recreating source")
                             runCatching { track.stop() }
                             runCatching { track.release() }
                             if (!running.get()) break
@@ -383,7 +382,7 @@ internal class CarAudioBridge(private val shell: Context) {
                 } catch (_: InterruptedException) {
                     // Stopped.
                 } catch (e: Exception) {
-                    if (running.get()) Log.w(TAG, "Mic injection ended: ${e.message}")
+                    if (running.get()) ServiceLog.w(TAG, "Mic injection ended: ${e.message}")
                 } finally {
                     runCatching { track.stop() }
                     runCatching { track.release() }
