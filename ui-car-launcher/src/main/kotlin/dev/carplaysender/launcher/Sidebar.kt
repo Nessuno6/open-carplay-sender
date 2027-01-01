@@ -23,6 +23,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -30,6 +31,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.painter.Painter
@@ -39,6 +41,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.core.graphics.drawable.toBitmap
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.carplaysender.dashboard.oneui.OneUi
 import dev.carplaysender.dashboard.oneui.OneUiDuration
@@ -169,8 +172,15 @@ private fun AppSlot(app: CarApp, active: Boolean, size: Dp, onClick: () -> Unit)
 /** Google's assistant is Gemini, whose icon belongs to a separate app. */
 @Composable
 private fun AssistantSlot(catalog: AppCatalog?, assistant: String?, size: Dp, onClick: () -> Unit) {
+    val context = LocalContext.current
     val app = if (assistant == "com.google.android.googlequicksearchbox") catalog?.find("com.google.android.apps.bard") ?: catalog?.find(assistant) else catalog?.find(assistant)
+    // Bixby, for one, need not have an entry among the phone's apps.
+    val ownIcon = remember(assistant, app) {
+        if (app != null || assistant == null) null
+        else runCatching { context.packageManager.getApplicationIcon(assistant).toBitmap(192, 192).asImageBitmap() }.getOrNull()
+    }
     if (app != null) AppSlot(app, active = false, size, onClick)
+    else if (ownIcon != null) AppSlot(CarApp("Assistant", assistant.orEmpty(), "", ownIcon), active = false, size, onClick)
     else GlyphSlot(painterResource(R.drawable.oui_tw_ic_ai_assistant), "Assistant", size, onClick = onClick)
 }
 

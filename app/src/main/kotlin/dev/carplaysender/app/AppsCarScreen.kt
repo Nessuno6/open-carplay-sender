@@ -340,7 +340,10 @@ class AppsCarScreen(
         now.recentApps.firstOrNull { it !in now.visibleApps }?.let(::open)
     }
 
-    /** The part of the phone's assistant that listens right away, as a headset button would start it. */
+    /**
+     * The phone's digital assistant, such as Gemini or Bixby, and its part that listens right away, as
+     * a headset button would start it. Without such a part only the system can start it.
+     */
     private fun findAssistant(): ComponentName? {
         val chosen = try {
             Settings.Secure.getString(context.contentResolver, "assistant")?.let(ComponentName::unflattenFromString)?.packageName
@@ -348,8 +351,9 @@ class AppsCarScreen(
             null
         }
         val able = context.packageManager.queryIntentActivities(Intent(Intent.ACTION_VOICE_COMMAND), 0).map { it.activityInfo }.filter { it.exported }
-        return (able.firstOrNull { it.packageName == chosen } ?: able.firstOrNull { it.packageName == GOOGLE })
-            ?.let { ComponentName(it.packageName, it.name) }
+        // Never another app than the chosen one: the system starts that one, and its icon and microphone have to match.
+        val app = chosen ?: GOOGLE
+        return able.firstOrNull { it.packageName == app }?.let { ComponentName(it.packageName, it.name) }
             ?: chosen?.let { ComponentName(it, "") }
     }
 

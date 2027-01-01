@@ -89,7 +89,7 @@ Measured from screenshots; use fractions, because car screens vary.
 | All apps | Five large icons per row, labels below, user-managed list | Compose grid of the user's chosen apps, with as many columns as fit |
 | Settings | Rounded cards, 48dp+ rows, blue switches and sliders | Compose, One UI tokens |
 
-The bottom bar is DeX's taskbar around Samsung Auto. `TaskbarActivity` recreates it: all apps, the default phone, messages and browser apps, then last app, home and back. It takes no keys, so the knob skips it, and it can be turned off in the car settings for more room.
+The bottom bar is DeX's taskbar around Samsung Auto. `TaskbarActivity` recreates it: all apps, then phone, messages and browser (Samsung's if installed, else Google's, else the phone's default), then last app, home and back. It takes no keys, so the knob skips it, and it can be turned off in the car settings for more room.
 
 Not reproducible: Samsung's brief ("Now Brief") and other private services have no public interface; that card shows weather or calendar instead. Samsung's wallpaper and artwork are not copied. App icons come from the installed apps, so on a Galaxy phone they look the same.
 

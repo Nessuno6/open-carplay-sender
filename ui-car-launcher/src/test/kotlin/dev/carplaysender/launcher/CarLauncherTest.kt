@@ -1,6 +1,8 @@
 package dev.carplaysender.launcher
 
+import android.graphics.Bitmap
 import android.graphics.Rect
+import androidx.compose.ui.graphics.asImageBitmap
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -62,5 +64,21 @@ class CarLauncherTest {
             assertTrue("the map keeps most of its card", home.map.height() > home.card.height() * 3 / 5)
         }
         assertEquals(null, CarLauncher.layout(720, 1280, 355).homeMapSplit())
+    }
+
+    @Test
+    fun `phone, messages and browser are Samsung's, else Google's, else the default`() {
+        fun pinned(vararg installed: String) = AppCatalog(
+            installed.map { CarApp(it, it, "", Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888).asImageBitmap()) }, emptySet(), emptySet(),
+            defaultPhone = "other.phone", defaultMessages = "other.messages", defaultBrowser = "other.browser"
+        ).pinnedApps(CarSettings(hiddenApps = setOf("hidden"))).map { it.packageName }
+
+        val others = arrayOf("other.phone", "other.messages", "other.browser")
+        val google = arrayOf("com.google.android.dialer", "com.google.android.apps.messaging", "com.android.chrome")
+        val samsung = arrayOf("com.samsung.android.dialer", "com.samsung.android.messaging", "com.sec.android.app.sbrowser")
+        assertEquals(samsung.toList(), pinned(*others, *google, *samsung))
+        assertEquals(google.toList(), pinned(*others, *google))
+        assertEquals(others.toList(), pinned(*others))
+        assertEquals(emptyList<String>(), pinned("unrelated"))
     }
 }
