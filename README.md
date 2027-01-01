@@ -66,7 +66,32 @@ Android 12 or newer. The interface comes in Samsung One UI and Material 3 Expres
 
 ### Does sound and the microphone work?
 
-Yes, with Shizuku running: music, navigation prompts and the assistant, including the car's microphone. Gemini is tested that way, Bixby with the car's microphone is not yet.
+Music and navigation prompts do, with Shizuku running. Gemini with the car's microphone is confirmed only with the DiPlay receiver on a tablet. In a Mini, Gemini and Bixby do not work properly yet; see [Known problems and to-do](#known-problems-and-to-do). If the assistant does not hear you in your car, try the phone's microphone under **Settings → Assistant's microphone**.
+
+## Known problems and to-do
+
+**Known problems**
+
+- Gemini and Bixby do not work properly in a Mini (EntryEVO) yet.
+- Small drawing errors can show at the corners of the normal keyboard on the car screen.
+
+**Not confirmed yet**
+
+- Going back to a Mini's own screen and returning to CarPlay
+- Internet calls, such as WhatsApp, through the car
+- Assistants while the phone is locked
+- Other BMW and Mini units (NBT Evo, EntryNav2)
+
+**To do**
+
+- Lower the music while navigation speaks. The commands exist, but nothing uses them yet.
+- Stop sending the same song details to the car several times.
+- Support older units that need Apple's older pairing method (MFi-SAP), if any turn up.
+
+**Not planned**
+
+- CarPlay over USB
+- Normal phone calls through CarPlay. They stay on the car's Bluetooth.
 
 ## Reporting a problem
 
