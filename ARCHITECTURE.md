@@ -2,14 +2,16 @@
 
 An Android phone acts as the *phone side* of wireless CarPlay and shows a car head unit whatever a `DisplaySource` draws.
 
+This file covers how the app is built. What it says to the car, message by message, is in [docs/PROTOCOL.md](docs/PROTOCOL.md).
+
 ## Modules
 
 ```
 open-carplay-sender/
 ├── core-protocol/       Pure JVM. Wire formats, crypto, pairing, iAP2, RTSP session, video stream, HID
-├── android-transport/   Bluetooth RFCOMM, Wi-Fi Direct / access point, discovery, H.264 encoder, key storage
+├── android-transport/   Bluetooth RFCOMM, Wi-Fi Direct / access point, discovery, H.264 and audio codecs, key storage
 ├── display-common/      Head-unit HID input -> Android MotionEvent / KeyEvent, shared by all display sources
-├── shizuku-display/     Runs real apps on a virtual display with shell privileges, through Shizuku
+├── shizuku-display/     Virtual display for real apps, audio capture and mic injection, through Shizuku
 ├── ui-dashboard/        Fallback DisplaySource: our own Compose dashboard, needs no privileges
 ├── ui-car-launcher/     Samsung Auto-style sidebar, home, all apps and settings, shown on the Shizuku display
 └── app/                 Phone UI, foreground service, the car screen's host (AppsCarScreen), on-phone preview
@@ -43,6 +45,8 @@ Selection: `SenderController.Screen` follows `ShizukuAccess` for the whole sessi
 
 `CarDisplayService` (AIDL `ICarDisplayService`) is started by Shizuku in its own process as uid 2000. It creates one `VirtualDisplay`, starts apps on it, and injects input into it; it accepts no other display id, and calls from a caller whose display was replaced are rejected. It is not a daemon, so it and its display end with the app.
 
+Its log lines go to logcat and, through `ICarLogSink`, to the app's own log, so problem reports include them. Increase the `version` in `ShizukuAccess` whenever the AIDL changes, or Shizuku may keep running the old service.
+
 Findings from the proof of concept on a Galaxy S25 Ultra (Android 17, One UI 9):
 
 - A display whose surface is `null` is turned **off** and its apps pause. The encoder surface must stay attached for the whole session.
@@ -72,7 +76,7 @@ The assistant button and the car's voice button start the phone's assistant list
 
 The knob turns within a window; nudging it left or right moves between the sidebar and the apps. The car's Home button shows the home page, and pressing Home again while already on the home page toggles focus between the sidebar and the home cards so rotary-only controllers without sideways nudge can reach the sidebar.
 
-Built so far: everything in the table below except the live map and signal strength. The brief card shows the date, or the next calendar event if the user allows it.
+Built so far: everything in the table below except signal strength. The brief card shows the date, or the next calendar event if the user allows it.
 
 Modelled on Samsung Auto. Measured from 1920x1080 screenshots; use fractions, because car screens vary.
 
@@ -81,8 +85,8 @@ Modelled on Samsung Auto. Measured from 1920x1080 screenshots; use fractions, be
 | Sidebar | 13% wide, full height: clock, battery and signal, assistant, map, music, settings, home / all-apps toggle. The active app's icon is larger | Our own window at the display's left edge |
 | Open app | Fills the rest of the screen beside the sidebar | Freeform window at those bounds. Proven with Google Maps: exact fit, no title bar |
 | Home | Map card (about 57% of the content width), brief card and music card stacked beside it, large rounded corners, dark blue gradient | Compose. Music card from the active media session |
-| Map card | Live map with Home / Office shortcuts | Start with shortcuts on a still image; a live map needs a second app window placed over the card, whose corners may stay square |
-| All apps | Five large icons per row, labels below, user-managed list | Compose grid of the user's chosen apps |
+| Map card | Live map with Home / Office shortcuts | On landscape screens the map app itself, in its own window beside the widgets (57% / 43%), so touching a widget never covers the map. Tall screens show a card with shortcuts instead |
+| All apps | Five large icons per row, labels below, user-managed list | Compose grid of the user's chosen apps, with as many columns as fit |
 | Settings | Rounded cards, 48dp+ rows, blue switches and sliders | Compose, One UI tokens |
 
 The bottom bar in the screenshots is DeX's taskbar around Samsung Auto, not part of it.
@@ -98,34 +102,40 @@ Not reproducible: Samsung's brief ("Now Brief") and other private services have 
 | 3 | Shizuku virtual display proof of concept, previewed on the phone | Done |
 | 4 | Feed the Shizuku display into the CarPlay encoder; `ui-car-launcher` with dock, switcher, split screen and knob focus; automatic fallback | Done, tested against DiPlay on a tablet |
 | 5 | Audio: media, navigation prompts, microphone/assistant, VoIP readiness | Done, tested against DiPlay on a tablet (media AAC-LC, Maps prompts Opus, Gemini mic via `r_submix`) |
-| 6 | Real head units: Mini/BMW NBT Evo & EntryNav2 protocol gaps, pairing mode, iAP2 over Wi-Fi | Implemented & unit-tested; not yet tested in the car (legacy MFi-SAP still unbuilt if older units need it) |
+| 6 | Real head units: Mini/BMW NBT Evo & EntryNav2 protocol gaps, pairing mode, iAP2 over Wi-Fi | Implemented and unit-tested, and adjusted to EntryEVO behaviour in beta.15 to beta.18. No complete session in a car is recorded yet. Legacy MFi-SAP is still unbuilt, if older units need it |
 
 ## Car audio (`CarAudioController` & `CarAudioBridge`)
 
 Audio uses AirPlay RTP/ChaCha20-Poly1305 encrypted streams negotiated per channel (`SETUP` / per-stream `TEARDOWN`) alongside `AudioPolicy` dynamic mixes registered inside the Shizuku shell process (`CarAudioBridge`):
 
-- **Media (type 102, AAC-LC 48 kHz stereo)**: `ROUTE_FLAG_LOOP_BACK` mix capturing media/game/unknown usages, ducked automatically via `duckAudio` / `unduckAudio` when prompts play.
-- **Navigation prompts (type 101, Opus 48 kHz mono)**: `ROUTE_FLAG_LOOP_BACK` mix capturing `USAGE_ASSISTANCE_NAVIGATION_GUIDANCE` and `USAGE_ASSISTANT` with clean per-stream `TEARDOWN` between prompts while video stays alive.
+- **Media (type 102, AAC-LC 48 kHz stereo)**: `ROUTE_FLAG_LOOP_BACK` mix capturing media/game/unknown usages, opened when something audible plays and closed after 2.5 s of silence, or while the car owns the sound. The app does not duck music under prompts itself: `duckAudio` / `unduckAudio` are implemented in `CarPlaySession`, but nothing calls them yet.
+- **Navigation prompts (type 101, Opus 48 kHz mono)**: `ROUTE_FLAG_LOOP_BACK` mix capturing navigation, assistant, accessibility, notification and alarm usages, with clean per-stream `TEARDOWN` between prompts while video stays alive.
 - **Assistant & car microphone (type 100, `speechRecognition` Opus 48 kHz mono)**: bidirectional stream with `MIX_ROLE_INJECTOR` (`r_submix`) routing the car's microphone directly into the assistant's `AUDIO_SOURCE_VOICE_RECOGNITION`. Requires `Binder.clearCallingIdentity()`, a shell-identity `Context`, Android 17 `setPersistent(true)` on the `AudioMix`, and a 100 ms silence keep-alive while idle.
-- **Cellular calls**: intentionally left on the car's Bluetooth HFP / phone; `CarAudioController` backs off during `MODE_IN_CALL`.
+- **Internet calls (type 100, `telephony`)**: once the phone has been in `MODE_IN_COMMUNICATION` for 700 ms, call audio and the car's microphone are routed over CarPlay. Not recorded as tested.
+- **Cellular calls**: intentionally left on the car's Bluetooth HFP / phone; only `MODE_IN_COMMUNICATION` starts a CarPlay call stream.
 
 ## Mini Countryman (F60) and related BMW head units
 
-Researched and implemented, not yet tested in the car. Another Android sender works on a 2019 BMW with the same head unit family (NBT Evo), so it is realistic. The phone needs no Apple certificate; the car proves itself. Status of the nine gaps:
+Implemented from research and adjusted to how an EntryEVO unit behaves. The repository has no record of a complete session in a car yet. Another Android sender works on a 2019 BMW with the same head unit family (NBT Evo), so it is realistic. The phone needs no Apple certificate; the car proves itself.
 
-1. **Done** — `Iap2Bootstrap` continues after `0x5703` if `0x4301` does not arrive within 3 s, falling back to the network gateway and port 7000.
-2. **Done** — `"Pair a new car"` mode advertises the `"Wireless iAP"` RFCOMM SDP record (`acceptAny`) while requesting Android Bluetooth discoverability (`ACTION_REQUEST_DISCOVERABLE`, 300 s) so the car recognises the phone as a CarPlay device during pairing.
-3. **Done** — Encrypted iAP2 over Wi-Fi (AirPlay DataStream `type = 130` with `clientTypeUUID = E9459FD0-BCAD-4C45-820F-1E72447EF2F2`, HAP framing over `mediaOutput`/`mediaInput` keys, running `Iap2Tunnel` keep-alive). Gracefully skipped when a receiver (such as DiPlay) declines or omits `dataPort`.
-4. **Done** — `"Wait for car to connect"` listen-only Bluetooth toggle in the phone UI, plus a 2.5 s head-start for the car before dialling when the toggle is off.
-5. **Done** — Initial `modesChanged` claiming screen ownership on session start, plus `changeModes` / `modesChanged` handling for audio and assistant turns.
-6. **Partially done** — `_carplay-ctrl._tcp` mDNS discovery added alongside `_airplay._tcp`. UDP keep-alive remains unbuilt until proven necessary in a car.
-7. **Done** — `Iap2DeviceLink` re-negotiates and answers repeated `SYN` packets with `SYN+ACK` (EntryNav2).
-8. **Done** — Media, navigation prompts, and assistant/microphone audio (Phase 5).
-9. **Done** — 1280×480 layout fits cleanly (166 px sidebar, 50.4 dp icons), and pressing `HOME` while already on the home page toggles focus between the sidebar and home cards for rotary-only knobs without sideways nudge.
+The differences in the protocol are listed in [docs/PROTOCOL.md](docs/PROTOCOL.md#15-bmw-and-mini-differences). How the app handles them:
 
-## Beta Release Updates (`v0.2.0-beta.1`)
+1. **No `0x4301`**: `Iap2Bootstrap.negotiateWifi` returns once the Wi-Fi details arrive, and `keepAlive` keeps the Bluetooth link open and still accepts a late `0x4301`. `SenderController` waits 1.5 s for it, then joins the Wi-Fi and looks for the service through mDNS, the car's invitation, a port scan and the gateway's usual ports.
+2. **Pair a new car**: `BluetoothServiceHost` keeps the Wireless iAP, CarPlay and Wireless iAP v2 service records published while the phone is discoverable for 300 s, and accepts any car that connects.
+3. **iAP2 over Wi-Fi**: `Iap2Tunnel` runs over stream type 130, or over `iAPSendMessage` commands for older units. Receivers that want neither, such as DiPlay, are unaffected.
+4. **Who connects first**: a *Wait for car to connect* switch, and a 2.5 s head start for the car when it is off.
+5. **Screen and sound ownership**: an initial `modesChanged` claims the screen, and `changeModes` from the car is followed for both.
+6. **`_carplay-ctrl._tcp`**: `CarPlayCtrlAdvertiser` advertises it with the phone's real Bluetooth address, read through Shizuku, and waits for the car's invitation.
+7. **Keep-alive**: `/feedback` and a video keep-alive packet every second, plus UDP packets if the car names a `keepAlivePort`.
+8. **Pairing headers**: several `X-Apple-HKP` values are tried until the car accepts one.
+9. **Missing display details**: `/info` is asked for again in other ways, and 800x480 is assumed if the car never answers.
+10. **Repeated `SYN`**: `Iap2DeviceLink` negotiates again and answers with `SYN+ACK` (EntryNav2).
+11. **1280x480 screens**: the layout fits (166 px sidebar, 50.4 dp icons), and pressing `HOME` on the home page moves the focus between the sidebar and the cards, for knobs without a sideways nudge.
+
+## Added during the beta
 
 - **Live embedded Home map**: On landscape car displays, `AppsCarScreen` splits the content region into non-overlapping left live map (57%) and right Home widget column (43%: Brief, compact Home/Work quick nav, and Music controls) so interacting with widgets never occludes the map.
 - **Tap-to-swap split handle**: Tapping `SplitHandleActivity` raises it above both live split apps (`setFocusedTask` + `resizeTask`) and displays a centered One UI swap pill (`⇄`) overlaying both panes; tapping outside dismisses cleanly and dragging continues to resize/close panes.
 - **Voice/Gemini audio smoothness**: Cached UDP `InetAddress` resolution, phase-continuous inaudible keep-alive, hardware-clock-paced forwarding from `runPromptLoop`, non-blocking `SPEECH_SPEAKING` mode transitions, start-chime filtering, and `VOICE_LATENCY_MS = 240` for Wi-Fi Direct jitter resilience.
 - **In-app beta auto-updater**: `AppUpdater` + `UpdateCheckWorker` check GitHub Releases (`/releases?per_page=10`, supporting beta prerelease tags) every 24 hours and on demand, post background notifications, and download + launch the APK installer via `FileProvider`.
+- **Problem reports** (beta.21): `DiagnosticLogStore` keeps session and crash logs unless *Save logs* is off. `LogRedactor` removes names, addresses and keys from every copied, shared or reported log, and `ProblemReport` opens a prefilled GitHub issue. A new log line that prints a name needs a matching pattern in `LogRedactor`.
