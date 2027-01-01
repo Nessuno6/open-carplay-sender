@@ -83,4 +83,13 @@ interface ICarDisplayService {
 
     /** Sends the service's log lines to [sink], starting with recent ones nobody has received yet. */
     void setLogSink(@nullable ICarLogSink sink) = 18;
+
+    /** Whether a window that was on the car display is on the phone's own screen now, visible or not. */
+    boolean isOnPhone(int taskId) = 19;
+
+    /**
+     * Makes a window that left the car display full screen on the phone. It keeps the car's window
+     * mode otherwise and would be a pop-up there. Normally done already when it arrives.
+     */
+    void fillPhone(int taskId) = 20;
 }

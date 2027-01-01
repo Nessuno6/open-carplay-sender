@@ -87,10 +87,11 @@ internal fun Sidebar(host: CarLauncherHost, catalog: AppCatalog?) {
                     if (state.split != null) host.endSplit() else host.show(CarPage.PICK_FOR_SPLIT)
                 }
             }
-            if (!appOpen && state.page == CarPage.HOME) {
+            // Home also brings apps back from the phone. Without the taskbar this is the only way to all apps, so it stays; the map's card brings the map back.
+            if (!appOpen && state.page == CarPage.HOME && (state.onPhone.isEmpty() || !settings.taskbar)) {
                 AppsSlot(icon) { host.show(CarPage.APPS) }
             } else {
-                GlyphSlot(painterResource(R.drawable.oui_fallback_home), "Home", icon) { host.show(CarPage.HOME) }
+                GlyphSlot(painterResource(R.drawable.oui_fallback_home), "Home", icon, onClick = host::home)
             }
         }
     }

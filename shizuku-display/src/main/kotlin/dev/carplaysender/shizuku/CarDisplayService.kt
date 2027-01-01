@@ -24,6 +24,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
+import android.os.Parcel
 import android.os.Process
 import android.view.Display
 import android.view.InputEvent
@@ -31,6 +32,7 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.Surface
 import java.lang.reflect.InvocationTargetException
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.system.exitProcess
 
 /**
@@ -52,9 +54,12 @@ class CarDisplayService(private val base: Context) : ICarDisplayService.Stub() {
     private val injectInputEvent = InputManager::class.java.getMethod("injectInputEvent", InputEvent::class.java, Int::class.java)
     private val setDisplayId = InputEvent::class.java.getMethod("setDisplayId", Int::class.java)
     private var display: VirtualDisplay? = null
+    /** Tasks seen on the car display, so that a window the user made a pop-up on the phone is left alone. */
+    private val carTasks: MutableSet<Int> = ConcurrentHashMap.newKeySet()
 
     init {
         ServiceLog.i(TAG, "Service started as uid ${Process.myUid()} on API ${Build.VERSION.SDK_INT}")
+        watchTasks()
     }
 
     @Synchronized
@@ -183,12 +188,60 @@ class CarDisplayService(private val base: Context) : ICarDisplayService.Stub() {
 
     override fun windows(displayId: Int): List<CarWindow> = reporting("windows") {
         tasks(displayId).mapNotNull { task ->
+            carTasks += task.taskId
             val component = task.component ?: return@mapNotNull null
             CarWindow().apply {
                 taskId = task.taskId
                 this.component = component.flattenToString()
                 bounds = boundsOf(task)
             }
+        }
+    }
+
+    override fun isOnPhone(taskId: Int): Boolean = reporting("isOnPhone") {
+        tasks(Display.DEFAULT_DISPLAY, visibleOnly = false, limit = MAX_PHONE_TASKS).any { it.taskId == taskId }
+    }
+
+    override fun fillPhone(taskId: Int): Unit = reporting("fillPhone") {
+        carTasks -= taskId
+        val task = tasks(Display.DEFAULT_DISPLAY, visibleOnly = false, limit = MAX_PHONE_TASKS).firstOrNull { it.taskId == taskId }
+        if (task != null && isFreeform(task)) {
+            changeWindow(task, WINDOWING_MODE_UNDEFINED, Rect(), toTop = false) // as the phone's screen has it
+            ServiceLog.i(TAG, "Made task $taskId full screen on the phone")
+        }
+    }
+
+    /**
+     * Android tells when a task changes displays, which is sooner than asking every second. The
+     * listener's class is not public, so this answers its one interesting call by hand. Without it
+     * [fillPhone] still gets called, a moment later.
+     */
+    private fun watchTasks() {
+        try {
+            val listener = Class.forName("android.app.ITaskStackListener")
+            val stub = Class.forName("android.app.ITaskStackListener\$Stub")
+            val displayChanged = stub.getDeclaredField("TRANSACTION_onTaskDisplayChanged").apply { isAccessible = true }.getInt(null)
+            val binder = object : Binder() {
+                override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
+                    if (code != displayChanged) return code in FIRST_CALL_TRANSACTION..LAST_CALL_TRANSACTION || super.onTransact(code, data, reply, flags)
+                    data.enforceInterface(listener.name)
+                    val taskId = data.readInt()
+                    if (data.readInt() == Display.DEFAULT_DISPLAY && taskId in carTasks) {
+                        val token = clearCallingIdentity()
+                        try {
+                            fillPhone(taskId)
+                        } catch (e: IllegalStateException) { // already logged
+                        } finally {
+                            restoreCallingIdentity(token)
+                        }
+                    }
+                    return true
+                }
+            }
+            val proxy = stub.getMethod("asInterface", IBinder::class.java).invoke(null, binder)
+            Class.forName("android.app.IActivityTaskManager").getMethod("registerTaskStackListener", listener).invoke(taskService(), proxy)
+        } catch (e: ReflectiveOperationException) {
+            ServiceLog.w(TAG, "Apps that move to the phone become full screen a little later", e)
         }
     }
 
@@ -297,14 +350,17 @@ class CarDisplayService(private val base: Context) : ICarDisplayService.Stub() {
      * Gives a full-screen window bounds and puts it in front. Android keeps windows with bounds of
      * their own above full-screen ones, so nothing less brings such a window to the front.
      */
-    private fun floatInFront(task: ActivityManager.RunningTaskInfo, bounds: Rect) {
+    private fun floatInFront(task: ActivityManager.RunningTaskInfo, bounds: Rect) =
+        changeWindow(task, WINDOWING_MODE_FREEFORM, bounds, toTop = true)
+
+    private fun changeWindow(task: ActivityManager.RunningTaskInfo, mode: Int, bounds: Rect, toTop: Boolean) {
         val transaction = Class.forName("android.window.WindowContainerTransaction")
         val token = Class.forName("android.window.WindowContainerToken")
         val change = transaction.getConstructor().newInstance()
         val window = task.javaClass.getMethod("getToken").invoke(task)
-        transaction.getMethod("setWindowingMode", token, Int::class.java).invoke(change, window, WINDOWING_MODE_FREEFORM)
+        transaction.getMethod("setWindowingMode", token, Int::class.java).invoke(change, window, mode)
         transaction.getMethod("setBounds", token, Rect::class.java).invoke(change, window, bounds)
-        transaction.getMethod("reorder", token, Boolean::class.java).invoke(change, window, true)
+        if (toTop) transaction.getMethod("reorder", token, Boolean::class.java).invoke(change, window, true)
         val organizer = Class.forName("android.window.WindowOrganizer")
         organizer.getMethod("applyTransaction", transaction).invoke(organizer.getConstructor().newInstance(), change)
     }
@@ -319,14 +375,14 @@ class CarDisplayService(private val base: Context) : ICarDisplayService.Stub() {
 
     /** Tasks on a display, topmost first. */
     @Suppress("UNCHECKED_CAST")
-    private fun tasks(displayId: Int, visibleOnly: Boolean = true): List<ActivityManager.RunningTaskInfo> {
+    private fun tasks(displayId: Int, visibleOnly: Boolean = true, limit: Int = MAX_TASKS): List<ActivityManager.RunningTaskInfo> {
         val flag = Boolean::class.java
         return try {
             taskManager.javaClass.getMethod("getTasks", Int::class.java, flag, flag, Int::class.java)
-                .invoke(taskManager, MAX_TASKS, visibleOnly, false, displayId) as List<ActivityManager.RunningTaskInfo>
+                .invoke(taskManager, limit, visibleOnly, false, displayId) as List<ActivityManager.RunningTaskInfo>
         } catch (e: NoSuchMethodException) { // Android 12 and 13 cannot ask for one display
             val all = taskManager.javaClass.getMethod("getTasks", Int::class.java, flag, flag)
-                .invoke(taskManager, MAX_TASKS * 4, visibleOnly, false) as List<ActivityManager.RunningTaskInfo>
+                .invoke(taskManager, limit * 4, visibleOnly, false) as List<ActivityManager.RunningTaskInfo>
             all.filter { it.javaClass.getField("displayId").getInt(it) == displayId }
         }
     }
@@ -443,9 +499,12 @@ class CarDisplayService(private val base: Context) : ICarDisplayService.Stub() {
         const val TAG = "CarDisplayService"
         const val SHELL_PACKAGE = "com.android.shell"
         const val USER_CURRENT = -2
+        const val WINDOWING_MODE_UNDEFINED = 0
         const val WINDOWING_MODE_FREEFORM = 5
         const val INJECT_ASYNC = 0
         const val MAX_TASKS = 16
+        /** An app the user left open hours ago still counts. */
+        const val MAX_PHONE_TASKS = 200
         const val ASSISTANT_CHECKS = 40
         const val ASSISTANT_CHECK_MS = 75L
         const val IME_POLICY_LOCAL = 0

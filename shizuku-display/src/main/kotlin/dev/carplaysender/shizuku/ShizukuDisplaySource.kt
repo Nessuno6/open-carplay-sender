@@ -98,6 +98,11 @@ class ShizukuDisplaySource(
     /** Open windows, topmost first; the first one has focus. */
     suspend fun windows(): List<CarWindow> = withContext(Dispatchers.IO) { service.windows(displayId) }
 
+    /** Whether a window that was on the car display is on the phone's own screen now. */
+    suspend fun isOnPhone(taskId: Int): Boolean = withContext(Dispatchers.IO) { service.isOnPhone(taskId) }
+
+    suspend fun fillPhone(taskId: Int) = withContext(Dispatchers.IO) { service.fillPhone(taskId) }
+
     suspend fun focus(window: CarWindow): Boolean = withContext(Dispatchers.IO) { service.focus(displayId, window.taskId) }
 
     /** Moves or resizes an open app without disturbing it. False if it is not open. */

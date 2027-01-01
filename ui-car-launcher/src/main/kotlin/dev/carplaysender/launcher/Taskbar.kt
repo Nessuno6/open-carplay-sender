@@ -66,7 +66,7 @@ internal fun Taskbar(host: CarLauncherHost, catalog: AppCatalog?) {
         }
         Row(Modifier.align(Alignment.CenterEnd), verticalAlignment = Alignment.CenterVertically) {
             Key("Last app", host::openLast) { Glyph { lines() } }
-            Key("Home", { host.show(CarPage.HOME) }) { Glyph { roundedSquare() } }
+            Key("Home", host::home) { Glyph { roundedSquare() } }
             Key("Back", host::back) { Glyph { chevron() } }
         }
     }

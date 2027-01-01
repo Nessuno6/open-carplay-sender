@@ -83,6 +83,9 @@ class AppsCarScreen(
     private val placed = mutableSetOf<Int>()
     @Volatile private var fraction = 0.5f
     @Volatile private var embeddedMapApp: String? = null
+    private val awayApps = AwayApps()
+    /** The app that stayed when the other half of a split screen left for the phone; the home window fills the rest. */
+    private var stayed: PlacedApp? = null
     private val _state = MutableStateFlow(CarUiState())
     override val state: StateFlow<CarUiState> = _state.asStateFlow()
 
@@ -147,8 +150,20 @@ class AppsCarScreen(
     private fun appWindows(all: List<CarWindow>) =
         all.takeWhile { it.activity != home }.filter { it.app != context.packageName && !isAssistantOverlay(it.app) }
 
-    private suspend fun refresh() {
-        val all = display.windows()
+    /** @param afterCommand the user just did something on the car, which a notice must not cover. */
+    private suspend fun refresh(afterCommand: Boolean = false) {
+        var all = display.windows()
+        val left = awayApps.update(all.associate { it.taskId to it.app }, display::isOnPhone)
+        _state.update { it.copy(onPhone = awayApps.packages) }
+        if (left.isNotEmpty()) {
+            log("Now on the phone: ${left.joinToString { it.packageName }}")
+            for (app in left) display.fillPhone(app.taskId)
+            if (!afterCommand || appWindows(all).isEmpty()) showOnPhone(left, all)
+            all = display.windows()
+        }
+        checkStayed(all)
+        if (_state.value.page == CarPage.ON_PHONE && awayApps.packages.isEmpty()) _state.update { it.copy(page = CarPage.HOME) }
+
         val embedded = embeddedMapApp
         if (embedded != null) {
             val mapWindow = all.firstOrNull { it.app == embedded }
@@ -163,6 +178,7 @@ class AppsCarScreen(
                 // Keep the map inside its card.
                 val place = layout.homeMapSplit()?.let { if (_state.value.homeMapFramed) it.map else it.card }
                 if (place != null && mapWindow.bounds != place) display.resize(mapWindow, place)
+                awayApps.seen(listOf(PlacedApp(embedded, mapWindow.taskId, CarPlace.HomeMap)))
                 val token = display.mediaSession()
                 _state.update { old ->
                     old.copy(
@@ -174,7 +190,8 @@ class AppsCarScreen(
             }
         }
 
-        val windows = appWindows(all)
+        // Touching the notice puts it in front of the app beside it, which is still visible.
+        val windows = appWindows(all).ifEmpty { all.filter { it.taskId == stayed?.taskId } }
         val apps = windows.map { it.app }.distinct()
         _state.value.split?.let { split ->
             val remaining = listOf(split.first, split.second).filter(apps::contains)
@@ -185,12 +202,58 @@ class AppsCarScreen(
             }
         }
         placeNewWindows(windows)
+        awayApps.seen(onScreen(windows))
         val token = display.mediaSession()
         _state.update { old ->
             old.copy(
                 visibleApps = old.split?.let { listOf(it.first, it.second) } ?: apps.take(1),
                 media = if (old.media?.sessionToken == token) old.media else token?.let { MediaController(context, it) }
             )
+        }
+    }
+
+    /** The apps in [windows] that can be seen, and where. */
+    private fun onScreen(windows: List<CarWindow>): List<PlacedApp> {
+        val split = _state.value.split
+        if (split != null) {
+            val place = CarPlace.Half(split, fraction)
+            return listOf(split.first, split.second).mapNotNull { app -> windows.firstOrNull { it.app == app }?.let { PlacedApp(app, it.taskId, place) } }
+        }
+        val top = windows.firstOrNull() ?: return emptyList()
+        return listOf(stayed?.takeIf { it.taskId == top.taskId } ?: PlacedApp(top.app, top.taskId, CarPlace.Full))
+    }
+
+    /** Says where apps went, in the place they left. The live map's card does that by itself. */
+    private suspend fun showOnPhone(left: List<PlacedApp>, all: List<CarWindow>) {
+        val gone = left.lastOrNull { it.place != CarPlace.HomeMap } ?: return
+        val homeWindow = all.firstOrNull { it.activity == home } ?: return
+        val place = gone.place
+        val other = if (place is CarPlace.Half) all.firstOrNull { it.app == place.split.otherThan(gone.packageName) } else null
+        _state.update { it.copy(page = CarPage.ON_PHONE, split = null) } // the split handle closes itself
+        if (other != null && place is CarPlace.Half) {
+            stayed = PlacedApp(other.app, other.taskId, place)
+            val parts = layout.split(place.fraction, gap)
+            val free = Rect(if (place.split.first == gone.packageName) parts.first else parts.second).apply { union(parts.handle) }
+            display.raiseAndResize(homeWindow, free)
+            display.focus(other)
+        } else {
+            stayed = null
+            display.raiseAndResize(homeWindow, layout.content)
+        }
+    }
+
+    /** Ends the notice beside an app once either of them is gone or something opened on top. */
+    private suspend fun checkStayed(all: List<CarWindow>) {
+        val app = stayed ?: return
+        val window = all.firstOrNull { it.taskId == app.taskId }
+        val covered = appWindows(all).any { it.taskId != app.taskId && all.indexOf(it) < (window?.let(all::indexOf) ?: 0) }
+        val waiting = (app.place as? CarPlace.Half)?.split?.otherThan(app.packageName) in awayApps.packages
+        if (window != null && waiting && !covered) return
+        stayed = null
+        all.firstOrNull { it.activity == home }?.let { display.resize(it, layout.content) }
+        if (window != null) {
+            display.resize(window, layout.content)
+            if (!covered) display.focus(window)
         }
     }
 
@@ -202,8 +265,10 @@ class AppsCarScreen(
     private suspend fun embedHomeMap(): Boolean {
         val hs = layout.homeMapSplit() ?: return false
         val mapPkg = preferredMapPackage() ?: return false
+        if (mapPkg in awayApps.packages) return false // in use on the phone; only the Home key takes it back
         val mapActivity = context.packageManager.getLaunchIntentForPackage(mapPkg)?.component ?: return false
         if (!start(home, hs.widgets)) return false
+        stayed = null
         // First, because the edges of the card close themselves while there is no live map.
         _state.update { it.copy(page = CarPage.HOME, split = null, homeMapEmbedded = true, homeMapFramed = true) }
         val framed = start(mapTop, hs.top) && start(mapBar, hs.bar)
@@ -223,7 +288,8 @@ class AppsCarScreen(
     }
 
     private suspend fun clearEmbeddedHomeMap() {
-        if (embeddedMapApp == null && !_state.value.homeMapEmbedded) return
+        if (embeddedMapApp == null && !_state.value.homeMapEmbedded && stayed == null) return
+        stayed = null
         embeddedMapApp = null
         _state.update { it.copy(homeMapEmbedded = false, homeMapFramed = false) }
         window(home)?.let { if (it.bounds != layout.content) display.resize(it, layout.content) }
@@ -245,7 +311,9 @@ class AppsCarScreen(
         placed.retainAll(display.windows().map { it.taskId }.toSet())
     }
 
-    override fun open(packageName: String) = act("open $packageName") {
+    override fun open(packageName: String) = act("open $packageName") { openFull(packageName) }
+
+    private suspend fun openFull(packageName: String) {
         clearEmbeddedHomeMap()
         if (openAt(packageName, layout.content)) _state.update { it.copy(page = CarPage.HOME, split = null, homeMapEmbedded = false, homeMapFramed = false) }
     }
@@ -256,14 +324,43 @@ class AppsCarScreen(
         when {
             first == null -> if (openAt(packageName, layout.content)) _state.update { it.copy(page = CarPage.HOME, split = null, homeMapEmbedded = false, homeMapFramed = false) }
             first == packageName -> return@act
-            else -> {
-                fraction = 0.5f
-                val parts = layout.split(fraction, gap)
-                if (openAt(packageName, parts.second) && openAt(first, parts.first)) {
-                    _state.update { it.copy(page = CarPage.HOME, split = SplitApps(first, packageName), splitFraction = fraction, homeMapEmbedded = false, homeMapFramed = false) }
-                    start(handle, parts.handle)
+            else -> openSplit(SplitApps(first, packageName), 0.5f)
+        }
+    }
+
+    private suspend fun openSplit(split: SplitApps, share: Float) {
+        fraction = share
+        val parts = layout.split(share, gap)
+        if (openAt(split.second, parts.second) && openAt(split.first, parts.first)) {
+            _state.update { it.copy(page = CarPage.HOME, split = split, splitFraction = share, homeMapEmbedded = false, homeMapFramed = false) }
+            start(handle, parts.handle)
+        }
+    }
+
+    override fun home() = act("go home") { if (!bringBack()) showHome() }
+
+    /** Puts the apps that left for the phone back where they were. False if there are none. */
+    private suspend fun bringBack(): Boolean {
+        val steps = awayApps.takeBack(onCar = display.windows().map { it.app }.toSet())
+        for (step in steps) {
+            when (step) {
+                is Return.HomeMap -> if (step.packageName == preferredMapPackage()) showHome() else openFull(step.packageName)
+                is Return.Full -> openFull(step.packageName)
+                is Return.Split -> {
+                    clearEmbeddedHomeMap()
+                    openSplit(step.split, step.fraction)
                 }
             }
+        }
+        return steps.isNotEmpty()
+    }
+
+    private suspend fun showHome() {
+        stayed = null
+        if (!embedHomeMap()) {
+            embeddedMapApp = null
+            _state.update { it.copy(page = CarPage.HOME, split = null, homeMapEmbedded = false, homeMapFramed = false) }
+            start(home, layout.content)
         }
     }
 
@@ -448,12 +545,9 @@ class AppsCarScreen(
         // The picker is for whatever is on screen, also if the user did not open it from here.
         if (page == CarPage.PICK_FOR_SPLIT) _state.value.visibleApps.firstOrNull { AppCatalog.current.value?.find(it) != null }?.let(::remember)
         if (page == CarPage.HOME) {
-            if (!embedHomeMap()) {
-                embeddedMapApp = null
-                _state.update { it.copy(page = CarPage.HOME, split = null, homeMapEmbedded = false, homeMapFramed = false) }
-                start(home, layout.content)
-            }
+            showHome()
         } else {
+            stayed = null
             embeddedMapApp = null
             _state.update { it.copy(page = page, split = null, homeMapEmbedded = false, homeMapFramed = false) }
             start(home, layout.content)
@@ -484,7 +578,7 @@ class AppsCarScreen(
             mutex.withLock {
                 attempt(what) {
                     block()
-                    refresh()
+                    refresh(afterCommand = true)
                 }
             }
         }
@@ -514,10 +608,10 @@ class AppsCarScreen(
         when {
             event is HidInputEvent.Button && event.key == CarButton.HOME -> {
                 if (event.pressed && !homeHeld) {
-                    if (_state.value.visibleApps.isEmpty() && _state.value.page == CarPage.HOME) {
+                    if (_state.value.visibleApps.isEmpty() && _state.value.page == CarPage.HOME && _state.value.onPhone.isEmpty()) {
                         focusSidebar()
                     } else {
-                        show(CarPage.HOME)
+                        home()
                     }
                 }
                 homeHeld = event.pressed
@@ -554,12 +648,15 @@ class AppsCarScreen(
         val windows = display.windows()
         val split = _state.value.split
         val embedded = embeddedMapApp
+        val beside = windows.firstOrNull { it.taskId == stayed?.taskId }
         val row = when {
             split != null -> listOfNotNull(
                 windows.firstOrNull { it.activity == sidebar },
                 windows.firstOrNull { it.app == split.first },
                 windows.firstOrNull { it.app == split.second }
             )
+            beside != null -> listOfNotNull(windows.firstOrNull { it.activity == sidebar }) +
+                listOfNotNull(beside, windows.firstOrNull { it.activity == home }).sortedBy { it.bounds.left + it.bounds.top }
             embedded != null -> listOfNotNull(
                 windows.firstOrNull { it.activity == sidebar },
                 windows.firstOrNull { it.app == embedded },

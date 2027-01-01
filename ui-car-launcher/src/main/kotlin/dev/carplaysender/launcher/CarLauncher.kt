@@ -12,7 +12,8 @@ data class CarApp(val label: String, val packageName: String, val className: Str
 /** Moves or adds [packageName] to the front of a most-recent-first list. */
 fun List<String>.withNewest(packageName: String): List<String> = (listOf(packageName) + this).distinct().take(6)
 
-enum class CarPage { HOME, APPS, SETTINGS, PICK_FOR_SPLIT }
+/** [ON_PHONE] stands in for an app that left the car screen for the phone. */
+enum class CarPage { HOME, APPS, SETTINGS, PICK_FOR_SPLIT, ON_PHONE }
 
 enum class Place(val query: String) { HOME("home"), WORK("work") }
 
@@ -34,6 +35,8 @@ data class CarUiState(
     val homeMapEmbedded: Boolean = false,
     /** The bar below the live map shows the shortcuts; if Android refused it, the cards do. */
     val homeMapFramed: Boolean = false,
+    /** Apps that were on the car screen and are open on the phone now, oldest first. Home brings them back. */
+    val onPhone: List<String> = emptyList(),
     /** The phone's assistant; null if it has none that listens on request. */
     val assistant: String? = null,
     val media: MediaController? = null,
@@ -61,6 +64,8 @@ interface CarLauncherHost {
     /** Returns to the app that was open before. */
     fun openLast()
     fun show(page: CarPage)
+    /** The Home key: brings back the apps that left for the phone; without any it shows the home page. */
+    fun home()
     fun navigateTo(place: Place)
     /** Reads the message on screen aloud. */
     fun readMessage()

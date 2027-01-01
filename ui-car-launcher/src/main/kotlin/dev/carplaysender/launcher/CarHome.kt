@@ -71,6 +71,7 @@ internal fun CarHome(host: CarLauncherHost, catalog: AppCatalog?) {
                 CarPage.APPS -> AppGrid(catalog, title = null, host = host) { host.open(it.packageName) }
                 CarPage.PICK_FOR_SPLIT -> AppGrid(catalog, title = "Choose an app for the other half", host = host, likely = state.recentApps) { host.openBeside(it.packageName) }
                 CarPage.SETTINGS -> CarSettingsPage(host, catalog)
+                CarPage.ON_PHONE -> OnPhonePage(host, state, catalog)
             }
         }
     }
@@ -105,7 +106,7 @@ private fun Cards(host: CarLauncherHost, state: CarUiState, catalog: AppCatalog?
     BoxWithConstraints(Modifier.fillMaxSize().padding(top = gap, end = gap, bottom = gap)) {
         if (maxWidth > maxHeight) {
             Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(gap)) {
-                MapCard(host, mapApp, loading = catalog == null, Modifier.weight(.61f).fillMaxHeight())
+                MapCard(host, mapApp, loading = catalog == null, mapApp?.packageName in state.onPhone, Modifier.weight(.61f).fillMaxHeight())
                 Column(Modifier.weight(.39f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(gap)) {
                     BriefCard(Modifier.weight(1f).fillMaxWidth())
                     MusicCard(host, state, musicApp, Modifier.weight(2.15f).fillMaxWidth())
@@ -113,7 +114,7 @@ private fun Cards(host: CarLauncherHost, state: CarUiState, catalog: AppCatalog?
             }
         } else {
             Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(gap)) {
-                MapCard(host, mapApp, loading = catalog == null, Modifier.weight(1.4f).fillMaxWidth())
+                MapCard(host, mapApp, loading = catalog == null, mapApp?.packageName in state.onPhone, Modifier.weight(1.4f).fillMaxWidth())
                 BriefCard(Modifier.weight(.5f).fillMaxWidth())
                 MusicCard(host, state, musicApp, Modifier.weight(1.2f).fillMaxWidth())
             }
@@ -122,15 +123,21 @@ private fun Cards(host: CarLauncherHost, state: CarUiState, catalog: AppCatalog?
 }
 
 @Composable
-private fun MapCard(host: CarLauncherHost, app: CarApp?, loading: Boolean, modifier: Modifier) {
+private fun MapCard(host: CarLauncherHost, app: CarApp?, loading: Boolean, onPhone: Boolean, modifier: Modifier) {
     Box(
         modifier.clip(CarDimens.Panel).background(CarColors.MapCard)
-            .recoilClickable(RecoilKind.Card, CarDimens.Panel, enabled = app != null) { app?.let { host.open(it.packageName) } }
+            .recoilClickable(RecoilKind.Card, CarDimens.Panel, enabled = app != null) { if (onPhone) host.home() else app?.let { host.open(it.packageName) } }
             .padding(8.dp)
     ) {
         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             if (app != null) Image(app.icon, null, Modifier.size(44.dp))
             Text(app?.label ?: if (loading) "" else "No map app installed", style = OneUi.type.toolbarTitle, color = OneUi.colors.onSurface)
+        }
+        if (app != null && onPhone) {
+            Column(Modifier.align(Alignment.Center).padding(horizontal = 20.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Open on your phone", style = OneUi.type.toolbarTitle, color = OneUi.colors.onSurface, textAlign = TextAlign.Center)
+                Text("Tap here or press Home to bring it back", style = OneUi.type.body, color = OneUi.colors.onSurfaceVariant, textAlign = TextAlign.Center)
+            }
         }
         if (app != null) PlaceShortcuts(host, Modifier.align(Alignment.BottomStart))
     }
@@ -189,6 +196,7 @@ private fun MusicCard(host: CarLauncherHost, state: CarUiState, fallback: CarApp
             if (!now?.artist.isNullOrEmpty()) {
                 Text(now!!.artist, style = OneUi.type.body, color = OneUiGray.G20, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
+            now?.progress?.let { MediaProgress(it, now.art, moving = now.playing && state.visibleApps.isEmpty()) }
             val controls = state.media?.transportControls.takeIf { now != null }
             Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
                 Control(R.drawable.oui_fallback_skip_previous, "Previous", controls != null) { controls?.skipToPrevious() }
