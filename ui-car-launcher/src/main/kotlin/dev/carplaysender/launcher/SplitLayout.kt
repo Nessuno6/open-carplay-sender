@@ -41,6 +41,15 @@ fun CarLayout.homeMapSplit(): HomeMapLayout? {
     )
 }
 
+/** Where a new message goes: in the middle of the content's top edge. */
+fun CarLayout.messageAlert(): Rect {
+    fun px(dp: Int) = dp * densityDpi / 160
+    val width = minOf(content.width() - px(28), px(620))
+    val left = content.left + (content.width() - width) / 2
+    val top = content.top + px(14)
+    return Rect(left, top, left + width, minOf(top + px(140), content.bottom))
+}
+
 /** Divides the content area so that the first app gets [fraction] of it. */
 fun CarLayout.split(fraction: Float, handleSize: Int): SplitLayout {
     val length = if (stacked) content.height() else content.width()

@@ -94,4 +94,22 @@ class CarLauncherTest {
         assertEquals(null, opened("unknown:"))
         assertEquals(null, opened(""))
     }
+
+    @Test
+    fun `a message fits into the content on every screen`() {
+        for ((width, height, dpi) in listOf(Triple(1280, 720, 200), Triple(1180, 480, 133), Triple(800, 480, 133), Triple(720, 1280, 200))) {
+            val layout = CarLauncher.layout(width, height, dpi)
+            assertTrue(layout.content.contains(layout.messageAlert()))
+        }
+    }
+
+    @Test
+    fun `a message nobody heard or saw offers no replies`() {
+        val message = CarMessage("key", "app", "Anna", null, preview = null, replies = listOf("OK"))
+        assertEquals(emptyList<String>(), message.offeredReplies)
+        assertEquals(listOf("OK"), message.copy(preview = "Hi").offeredReplies)
+        assertEquals(listOf("OK"), message.copy(state = CarMessage.State.READING).offeredReplies)
+        assertEquals(listOf("OK"), message.copy(state = CarMessage.State.READ).offeredReplies)
+        assertEquals(emptyList<String>(), message.copy(preview = "Hi", state = CarMessage.State.SENT).offeredReplies)
+    }
 }

@@ -16,7 +16,10 @@ import dev.carplaysender.launcher.CarPage
 import dev.carplaysender.launcher.CarPreferences
 import dev.carplaysender.launcher.CarUiState
 import dev.carplaysender.launcher.HomeActivity
+import dev.carplaysender.launcher.CarMessage
 import dev.carplaysender.launcher.MapBarActivity
+import dev.carplaysender.launcher.MessageAlertActivity
+import dev.carplaysender.launcher.messageAlert
 import dev.carplaysender.launcher.MapTopActivity
 import dev.carplaysender.launcher.TaskbarActivity
 import dev.carplaysender.launcher.Place
@@ -40,6 +43,7 @@ import dev.carplaysender.shizuku.InjectionStats
 import dev.carplaysender.shizuku.ShizukuDisplaySource
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
@@ -88,6 +92,7 @@ class AppsCarScreen(
     private val mapTop = ComponentName(context, MapTopActivity::class.java)
     private val mapBar = ComponentName(context, MapBarActivity::class.java)
     private val taskbar = ComponentName(context, TaskbarActivity::class.java)
+    private val messageAlert = ComponentName(context, MessageAlertActivity::class.java)
     /** Windows that take no keys, so the knob skips them. */
     private val keyless = setOf(handle, mapTop, taskbar)
     private val assistant = findAssistant()
@@ -114,6 +119,13 @@ class AppsCarScreen(
                         embedHomeMap()
                     }
                 }
+            }
+        }
+        scope.launch { CarMessages.incoming.collect(::announce) }
+        scope.launch {
+            CarMessages.removed.collect { key ->
+                // Read or dismissed on the phone. While it is being read here, let it finish.
+                if (_state.value.message?.let { it.key == key && it.state == CarMessage.State.NEW } == true) dismissMessage()
             }
         }
         scope.launch {
@@ -340,6 +352,70 @@ class AppsCarScreen(
         now.recentApps.firstOrNull { it !in now.visibleApps }?.let(::open)
     }
 
+    private val reader = MessageReader(context)
+    @Volatile private var message: IncomingMessage? = null
+    private var messageJob: Job? = null
+
+    /** Shows a new message. It replaces an older one, unless that is being read right now. */
+    private fun announce(incoming: IncomingMessage) {
+        val settings = CarPreferences.get(context).settings.value
+        if (_state.value.message?.state == CarMessage.State.READING) return
+        message = incoming
+        _state.update {
+            it.copy(
+                message = CarMessage(
+                    incoming.key, incoming.packageName, incoming.sender, incoming.group,
+                    preview = incoming.texts.last().lineSequence().first().takeIf { settings.messagePreview },
+                    replies = if (incoming.canReply) settings.replies else emptyList()
+                )
+            )
+        }
+        act("show a message") { start(messageAlert, layout.messageAlert()) }
+        closeMessageAfter(ALERT_MS)
+    }
+
+    private fun setMessageState(state: CarMessage.State) = _state.update { it.copy(message = it.message?.copy(state = state)) }
+
+    private fun closeMessageAfter(delayMs: Long) = messageTask {
+        delay(delayMs)
+        closeMessage()
+    }
+
+    /** Replaces whatever was going on with the message, such as the time until it closes. */
+    @Synchronized
+    private fun messageTask(block: suspend CoroutineScope.() -> Unit) {
+        messageJob?.cancel()
+        messageJob = scope.launch(block = block)
+    }
+
+    private fun closeMessage() {
+        message = null
+        _state.update { it.copy(message = null) } // the alert's window closes itself
+    }
+
+    override fun readMessage() {
+        val current = message ?: return
+        messageTask {
+            setMessageState(CarMessage.State.READING)
+            val who = listOfNotNull(current.sender, current.group).joinToString(", ")
+            val said = reader.speak("$who. ${current.texts.joinToString(". ")}")
+            setMessageState(if (said) CarMessage.State.READ else CarMessage.State.FAILED)
+            delay(REPLY_MS)
+            closeMessage()
+        }
+    }
+
+    override fun replyToMessage(text: String) {
+        val current = message ?: return
+        messageTask {
+            setMessageState(if (current.send(context, text)) CarMessage.State.SENT else CarMessage.State.FAILED)
+            delay(RESULT_MS)
+            closeMessage()
+        }
+    }
+
+    override fun dismissMessage() = messageTask { closeMessage() }
+
     /** Shows what one of the car's own buttons asks for, such as the phone. */
     fun openForCar(url: String) {
         // What is playing may come from another app than the preferred one.
@@ -510,12 +586,17 @@ class AppsCarScreen(
     override suspend fun stop() = withContext(NonCancellable) {
         CarLauncher.host.compareAndSet(this@AppsCarScreen, null)
         scope.coroutineContext.job.cancelAndJoin()
+        reader.close()
         display.stop()
         AppCatalog.release()
     }
 
     private companion object {
         const val REFRESH_MS = 1_000L
+        /** How long a new message stays, how long there is to reply, and how long the result shows. */
+        const val ALERT_MS = 10_000L
+        const val REPLY_MS = 15_000L
+        const val RESULT_MS = 2_500L
         const val WAZE = "com.waze"
         const val GOOGLE = "com.google.android.googlequicksearchbox"
     }

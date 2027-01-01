@@ -36,7 +36,9 @@ data class CarUiState(
     val homeMapFramed: Boolean = false,
     /** The phone's assistant; null if it has none that listens on request. */
     val assistant: String? = null,
-    val media: MediaController? = null
+    val media: MediaController? = null,
+    /** The message on screen right now. */
+    val message: CarMessage? = null
 )
 
 /** What the launcher's windows can ask of whoever runs the car display. */
@@ -60,6 +62,11 @@ interface CarLauncherHost {
     fun openLast()
     fun show(page: CarPage)
     fun navigateTo(place: Place)
+    /** Reads the message on screen aloud. */
+    fun readMessage()
+    fun replyToMessage(text: String)
+    /** Closes the message, and stops reading it. */
+    fun dismissMessage()
 }
 
 /**
