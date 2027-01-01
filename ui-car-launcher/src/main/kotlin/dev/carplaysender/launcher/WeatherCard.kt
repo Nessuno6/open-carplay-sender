@@ -20,16 +20,18 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathOperation
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.carplaysender.dashboard.style.Style
 import kotlin.random.Random
 
-/** The greeting over a picture of the sky outside. */
+/** One UI's weather, like Samsung's own: the greeting over a calm picture of the sky, and a large thin temperature. */
 @Composable
 internal fun WeatherCard(weather: Weather, greeting: String, line: String, modifier: Modifier) {
-    Box(modifier.clip(if (Style.expressive) CarDimens.ExpressivePanel else CarDimens.Panel)) {
+    if (Style.expressive) return ExpressiveWeatherCard(weather, greeting, line, modifier)
+    Box(modifier.clip(CarDimens.Panel)) {
         SkyPicture(weather, Modifier.fillMaxSize())
         Row(Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -37,7 +39,7 @@ internal fun WeatherCard(weather: Weather, greeting: String, line: String, modif
                 Text(line, style = Style.type.body, color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
             Column(Modifier.padding(start = 12.dp), horizontalAlignment = Alignment.End) {
-                Text(weather.temperature(usesFahrenheit()), style = Style.type.toolbarTitle.copy(fontSize = 34.sp, lineHeight = 38.sp), color = Color.White, maxLines = 1)
+                Text(weather.temperature(usesFahrenheit()), style = Style.type.toolbarTitle.copy(fontSize = 40.sp, lineHeight = 44.sp, fontWeight = FontWeight.Light), color = Color.White, maxLines = 1)
                 Text(weather.sky.label, style = Style.type.body, color = Color.White, maxLines = 1)
             }
         }
@@ -116,7 +118,8 @@ private fun DrawScope.cloud(x: Float, y: Float, width: Float, alpha: Float) {
             op(this, one, PathOperation.Union)
         }
     }
-    drawPath(puffs, Color.White.copy(alpha = alpha))
+    // Lit from above, and fading below like real ones.
+    drawPath(puffs, Brush.verticalGradient(listOf(Color.White.copy(alpha = alpha * 1.5f), Color.White.copy(alpha = alpha * .35f)), middle.y - w * .3f, middle.y + w * .28f))
 }
 
 private fun DrawScope.band(y: Float) =

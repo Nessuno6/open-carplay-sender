@@ -89,6 +89,6 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for how the app is built, and [docs/PROTO
 
 ## License
 
-[MIT](LICENSE). Some icons come from [oneui-icons](https://github.com/thatjoshguy67/oneui-icons), also MIT, and some from [Material Symbols](https://github.com/google/material-design-icons), Apache 2.0.
+[MIT](LICENSE). Some icons come from [oneui-icons](https://github.com/thatjoshguy67/oneui-icons), also MIT, and some from [Material Symbols](https://github.com/google/material-design-icons), Apache 2.0. The key sounds in `app/src/main/res/raw` are those of the [Android Open Source Project](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/data/sounds/effects/ogg/), Apache 2.0.
 
 This project is not affiliated with or endorsed by Apple, Samsung, Google or BMW. CarPlay and iPhone are trademarks of Apple Inc.

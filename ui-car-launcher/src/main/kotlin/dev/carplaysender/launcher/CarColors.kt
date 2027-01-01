@@ -1,5 +1,10 @@
 package dev.carplaysender.launcher
 
+import androidx.compose.ui.unit.Dp
+import dev.carplaysender.display.WheelColors
+import dev.carplaysender.display.OneUiWheelPainter
+import dev.carplaysender.display.LetterWheelPainter
+import dev.carplaysender.display.ExpressiveWheelPainter
 import dev.carplaysender.dashboard.oneui.OneUiLightColors
 import dev.carplaysender.dashboard.oneui.OneUiDarkColors
 import android.content.Context
@@ -78,21 +83,36 @@ internal val CarColors: CarPalette
     @Composable @ReadOnlyComposable get() = LocalExpressivePalette.current ?: if (Style.colors.isDark) DarkPalette else LightPalette
 
 /** The same colours for what the Shizuku service draws. */
-class ServiceColors(val page: Int, val card: Int, val disc: Int, val text: Int, val accent: Int, val onAccent: Int)
+class ServiceColors(val page: Int, val card: Int, val wheel: WheelColors)
 
 fun serviceColors(context: Context, style: AppStyle, dark: Boolean): ServiceColors {
     if (style == AppStyle.EXPRESSIVE) {
         val scheme = expressiveScheme(context, dark)
         val palette = expressivePalette(scheme)
-        return serviceColors(palette, scheme.secondaryContainer, scheme.onSurface, scheme.primary, scheme.onPrimary)
+        val wheel = wheelColors(
+            scheme.surfaceContainerHigh, scheme.primaryContainer, scheme.onPrimaryContainer, scheme.onSurface,
+            scheme.primary, scheme.onPrimary, scheme.tertiaryContainer, scheme.onTertiaryContainer
+        )
+        return ServiceColors(palette.Page.toArgb(), palette.Card.toArgb(), wheel)
     }
     val palette = if (dark) DarkPalette else LightPalette
     val tokens = if (dark) OneUiDarkColors else OneUiLightColors
-    return serviceColors(palette, palette.Shortcuts, tokens.onSurface, tokens.accent, Color.White)
+    val wheel = wheelColors(
+        palette.Card, palette.Shortcuts, tokens.onSurface, tokens.onSurface, tokens.accent, Color.White, palette.Card, tokens.onSurface
+    )
+    return ServiceColors(palette.Page.toArgb(), palette.Card.toArgb(), wheel)
 }
 
-private fun serviceColors(palette: CarPalette, disc: Color, text: Color, accent: Color, onAccent: Color) =
-    ServiceColors(palette.Page.toArgb(), palette.Card.toArgb(), disc.toArgb(), text.toArgb(), accent.toArgb(), onAccent.toArgb())
+private fun wheelColors(panel: Color, disc: Color, onDisc: Color, text: Color, accent: Color, onAccent: Color, special: Color, onSpecial: Color) = WheelColors(
+    panel.toArgb(), disc.toArgb(), onDisc.toArgb(), text.toArgb(), accent.toArgb(), onAccent.toArgb(), special.toArgb(), onSpecial.toArgb()
+)
+
+/** Letters for the knob, drawn the way of [style]. */
+fun letterWheelPainter(style: AppStyle, colors: ServiceColors, width: Int, height: Int, densityDpi: Int): LetterWheelPainter {
+    fun pixels(dp: Dp) = dp.value * densityDpi / 160
+    return if (style == AppStyle.EXPRESSIVE) ExpressiveWheelPainter(width, height, pixels(36.dp), colors.wheel)
+    else OneUiWheelPainter(width, height, pixels(CarDimens.AppRadius), colors.wheel)
+}
 
 /** When the car screen is light. [AUTO] does what the car asks for, or is like the phone if the car says nothing. */
 enum class CarLook {

@@ -7,8 +7,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import dev.carplaysender.launcher.letterWheel
 import dev.carplaysender.launcher.CarScreenLink
-import dev.carplaysender.display.LetterWheelPainter
-import dev.carplaysender.display.WheelColors
+import dev.carplaysender.launcher.letterWheelPainter
 import dev.carplaysender.protocol.iap2.TrackInfo
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flatMapLatest
@@ -140,7 +139,8 @@ class AppsCarScreen(
     /** Windows that take no keys, so the knob skips them. */
     private val keyless = setOf(handle, sideHandle, mapTop, mapBar, taskbar)
     private val assistants = Assistants.installed(context)
-    private val speller = KnobSpeller(display::type)
+    private val keySounds = KeySounds(context)
+    private val speller = KnobSpeller({ keySounds.play(it, _state.value.style) }, display::type)
     private var size = 0 to 0
     private val assistant get() = Assistants.choose(assistants, CarPreferences.get(context).settings.value.assistant)
 
@@ -914,13 +914,19 @@ class AppsCarScreen(
     }
 
     private suspend fun followSpeller() {
-        combine(speller.open, _state.map { it.dark to it.style }.distinctUntilChanged()) { open, _ -> open }.collect { open ->
+        var presses = 0
+        combine(speller.open, _state.map { it.dark to it.style }.distinctUntilChanged()) { open, _ -> open }.collectLatest { open ->
             attempt("show the letters") {
                 if (open == null) return@attempt display.hideWheel()
-                val colors = colors()
-                val painter = LetterWheelPainter(open.area.width(), open.area.height(), CarDimens.AppRadius.value * layout.densityDpi / 160)
-                display.showWheel(open.area, painter.picture(open.wheel, WheelColors(colors.card, colors.disc, colors.text, colors.accent, colors.onAccent)).asShared())
+                val painter = letterWheelPainter(_state.value.style, colors(), open.area.width(), open.area.height(), layout.densityDpi)
+                if (open.presses > presses) {
+                    display.showWheel(open.area, painter.picture(open.wheel, pressed = true).asShared())
+                    delay(PRESS_MS)
+                }
+                presses = open.presses
+                display.showWheel(open.area, painter.picture(open.wheel).asShared())
             }
+            presses = open?.presses ?: 0
         }
     }
 
@@ -1013,6 +1019,7 @@ class AppsCarScreen(
         scope.coroutineContext.job.cancelAndJoin()
         onTrack(null)
         reader.close()
+        keySounds.close()
         display.stop()
         AppCatalog.release()
     }
@@ -1022,6 +1029,8 @@ class AppsCarScreen(
         const val REFRESH_MS = 1_000L
         const val FIELD_CHECKS = 5
         const val FIELD_CHECK_MS = 300L
+        /** How long a pressed key looks pressed. */
+        const val PRESS_MS = 110L
         const val REMIND_AGAIN_MS = 10_000L
         const val FIELD_WATCH_MS = 700L
         /** How long a new message stays, how long there is to reply, and how long the result shows. */

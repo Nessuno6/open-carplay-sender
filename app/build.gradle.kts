@@ -12,8 +12,8 @@ android {
         applicationId = "dev.carplaysender.app"
         minSdk = 31
         targetSdk = 35
-        versionCode = 31
-        versionName = "0.3.0-beta.5"
+        versionCode = 32
+        versionName = "0.3.0-beta.6"
         buildConfigField("String", "GITHUB_REPO", "\"Nessuno6/open-carplay-sender\"")
         buildConfigField("Boolean", "IS_BETA", "true")
     }

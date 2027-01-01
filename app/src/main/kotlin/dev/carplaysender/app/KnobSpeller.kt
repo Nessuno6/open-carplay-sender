@@ -11,9 +11,12 @@ import kotlinx.coroutines.flow.asStateFlow
 /**
  * Types with the car's knob while a [LetterWheel] is open. Turning chooses a letter and pressing types it;
  * pushing the knob changes the letters, deletes, or moves on. Cars repeat what is held, so only changes count.
+ *
+ * @param click something was pressed: a key, or empty for other letters
  */
-internal class KnobSpeller(private val type: (String) -> Unit) {
-    data class Open(val area: Rect, val wheel: LetterWheel = LetterWheel())
+internal class KnobSpeller(private val click: (String) -> Unit = {}, private val type: (String) -> Unit) {
+    /** @param presses counts them, so that each one can be seen */
+    data class Open(val area: Rect, val wheel: LetterWheel = LetterWheel(), val presses: Int = 0)
 
     private val _open = MutableStateFlow<Open?>(null)
     val open: StateFlow<Open?> = _open.asStateFlow()
@@ -56,8 +59,11 @@ internal class KnobSpeller(private val type: (String) -> Unit) {
                 if (changed) when {
                     event.up -> show(open.wheel.above)
                     event.down -> show(open.wheel.below)
-                    event.left -> type(LetterWheel.DELETE)
-                    else -> close()
+                    event.left -> enter(LetterWheel.DELETE)
+                    else -> {
+                        click("")
+                        close()
+                    }
                 }
                 true
             }
@@ -104,11 +110,18 @@ internal class KnobSpeller(private val type: (String) -> Unit) {
     }
 
     private fun show(page: LetterWheel.Page) {
-        _open.value = _open.value?.let { it.copy(wheel = it.wheel.show(page)) }
+        _open.value = _open.value?.let { it.copy(wheel = it.wheel.show(page), presses = it.presses + 1) }
+        click("")
     }
 
     private fun press(wheel: LetterWheel) {
-        type(wheel.key)
+        enter(wheel.key)
         if (wheel.key == LetterWheel.DONE) close()
+    }
+
+    private fun enter(key: String) {
+        type(key)
+        click(key)
+        _open.value = _open.value?.let { it.copy(presses = it.presses + 1) }
     }
 }

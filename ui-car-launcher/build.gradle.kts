@@ -17,6 +17,7 @@ android {
 }
 
 dependencies {
+    implementation(project(":display-common"))
     implementation(project(":ui-dashboard")) // One UI theme and components
     implementation(libs.activity.compose)
     implementation(libs.lifecycle.runtime.compose)

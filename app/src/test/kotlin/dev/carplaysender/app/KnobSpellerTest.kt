@@ -19,7 +19,8 @@ import org.robolectric.annotation.Config
 @Config(sdk = [34], application = android.app.Application::class)
 class KnobSpellerTest {
     private val typed = StringBuilder()
-    private val speller = KnobSpeller { typed.append(it) }
+    private val clicks = mutableListOf<String>()
+    private val speller = KnobSpeller(clicks::add) { typed.append(it) }
     private val area = Rect(600, 0, 1000, 400)
 
     private fun send(event: HidInputEvent) = speller.handle(event, 1000, 400)
@@ -39,6 +40,8 @@ class KnobSpellerTest {
         press(CarButton.SELECT)
         push(left = true)
         assertEquals("B1\b", typed.toString())
+        assertEquals("every press can be heard", listOf("", "B", "", "1", "\b"), clicks)
+        assertEquals("and seen", 5, speller.open.value!!.presses)
         assertTrue(push(right = true))
         assertNull("moved on", speller.open.value)
     }

@@ -74,10 +74,8 @@ class WheelShape(width: Int, height: Int, private val count: Int) {
     private val step = 2 * PI.toFloat() / count
     private val middleOfSpecial = count - LetterWheel.SPECIAL.size / 2 - 1
 
-    private fun angle(index: Int) = (index - middleOfSpecial) * step
+    fun angle(index: Int) = (index - middleOfSpecial) * step
     fun x(index: Int) = centerX + ring * cos(angle(index))
     fun y(index: Int) = centerY + ring * sin(angle(index))
     fun indexAt(angle: Float) = ((angle / step).roundToInt() + middleOfSpecial).mod(count)
-    /** Room for one key. */
-    val keySize = ring * step
 }
