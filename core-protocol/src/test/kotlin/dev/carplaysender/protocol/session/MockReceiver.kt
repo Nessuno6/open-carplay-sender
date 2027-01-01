@@ -59,8 +59,12 @@ class MockReceiver(private val setupCode: String = "3939") : AutoCloseable {
     @Volatile var omitDisplaysBeforeAuth: Boolean = false
     /** When true, only returns displays when GET /info includes a qualifier plist requesting "displays". */
     @Volatile var requireQualifierForDisplays: Boolean = false
+    /** When true, never lists displays. */
+    @Volatile var neverListDisplays: Boolean = false
     /** When non-null, rejects /pair-setup and /pair-verify with 403 unless X-Apple-HKP matches. */
     @Volatile var requiredHkp: String? = null
+    /** When true, accepts the session SETUP and then hangs up, as a Mini without a Bluetooth link does. */
+    @Volatile var hangUpAfterSetup: Boolean = false
     val iap2TunnelAuthenticated = LinkedBlockingQueue<Boolean>()
     val iap2CommandAuthenticated = LinkedBlockingQueue<Boolean>()
     private val iap2CommandReplies = LinkedBlockingQueue<ByteArray>()
@@ -152,6 +156,7 @@ class MockReceiver(private val setupCode: String = "3939") : AutoCloseable {
                 }
                 val head = "RTSP/1.0 200 OK\r\nCSeq: ${request.cSeq}\r\nContent-Length: ${body.size}\r\n\r\n".toByteArray()
                 socket.getOutputStream().write(cipher?.encrypt(head + body) ?: (head + body))
+                if (hangUpAfterSetup && request.method == "SETUP") return socket.close()
                 if (cipher == null) pairing.verifiedSecret?.let {
                     shared = it
                     cipher = HapEncryptedStream(hkdf(it, "Control-Salt", "Control-Read-Encryption-Key"), hkdf(it, "Control-Salt", "Control-Write-Encryption-Key"))
@@ -166,7 +171,7 @@ class MockReceiver(private val setupCode: String = "3939") : AutoCloseable {
             "deviceID" to PString("AA:BB:CC:00:11:22"),
             "sourceVersion" to PString("1.0")
         )
-        val allowDisplays = (authenticated || !omitDisplaysBeforeAuth) &&
+        val allowDisplays = !neverListDisplays && (authenticated || !omitDisplaysBeforeAuth) &&
             (!requireQualifierForDisplays || "displays" in requestedQualifier)
         if (allowDisplays) {
             base["displays"] = PArray(listOf(PDict(mapOf(

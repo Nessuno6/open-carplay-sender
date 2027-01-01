@@ -96,6 +96,9 @@ data class SenderDescription(val name: String, val deviceId: String, val osVersi
 class ReceiverIdentityChangedException(val receiverName: String, cause: Throwable) :
     IOException("$receiverName no longer proves the identity it was paired with", cause)
 
+/** The head unit's AirPlay service is there but does not take a session yet. Trying again soon may work. */
+class ReceiverNotReadyException(what: String, cause: Throwable) : IOException("The car is not ready for CarPlay yet ($what)", cause)
+
 /**
  * Runs one CarPlay session against a head unit's AirPlay port: pairing, encryption, session
  * setup, then the screen stream and input until either side ends it.
@@ -124,7 +127,13 @@ class CarPlaySession(
         try {
             val rtsp = RtspClient(control, hostPort(host, port), log)
             onStage(SessionStage.RtspSetup("GET /info"))
-            val preAuthPlist = rtsp.request("GET", "/info").bodyAsPlist()
+            val preAuthPlist = try {
+                rtsp.request("GET", "/info")
+            } catch (e: RtspStatusException) {
+                throw e
+            } catch (e: IOException) {
+                throw ReceiverNotReadyException("no answer", e)
+            }.bodyAsPlist()
             log.info("INFO", "Pre-auth: ${ReceiverInfo.summarize(preAuthPlist)}")
             val preInfo = ReceiverInfo.parseIdentity(preAuthPlist)
             log.info("INFO", "${preInfo.name} (${preInfo.model}, AirPlay ${preInfo.sourceVersion})")
@@ -374,9 +383,17 @@ class CarPlaySession(
                         if (setup != null && ReceiverInfo.hasDisplay(setup)) {
                             mergedInfoPlist = PlistValue.PDict(LinkedHashMap(mergedInfoPlist.entries).apply { putAll(setup.entries) })
                         } else {
-                            runCatching { fetchDetailedInfo(rtsp, stage = "Post-SETUP") }.onSuccess { afterSetup ->
-                                mergedInfoPlist = PlistValue.PDict(LinkedHashMap(mergedInfoPlist.entries).apply { putAll(afterSetup.entries) })
+                            val afterSetup = try {
+                                fetchDetailedInfo(rtsp, stage = "Post-SETUP").entries
+                            } catch (e: RtspStatusException) {
+                                emptyMap()
+                            } catch (e: IllegalArgumentException) { // an unreadable answer
+                                emptyMap()
+                            } catch (e: IOException) {
+                                // A Mini accepts SETUP and hangs up while it has no Bluetooth link to this phone.
+                                throw ReceiverNotReadyException("it hung up after SETUP", e)
                             }
+                            mergedInfoPlist = PlistValue.PDict(LinkedHashMap(mergedInfoPlist.entries).apply { putAll(afterSetup) })
                         }
                     }
                     mergedInfoPlist.dict("modes")?.let { modes ->
