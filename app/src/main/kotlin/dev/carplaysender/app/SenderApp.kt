@@ -20,6 +20,7 @@ open class SenderApp : Application() {
         shizuku.open()
         controller.observeShizukuLog()
         controller.observeShizukuBluetoothAddress()
+        controller.observeCallAccess()
         updater.schedulePeriodicChecks()
     }
 }

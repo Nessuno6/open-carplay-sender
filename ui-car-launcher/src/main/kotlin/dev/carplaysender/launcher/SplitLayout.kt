@@ -46,6 +46,15 @@ fun CarLayout.messageAlert(): Rect {
     return Rect(left, top, left + width, minOf(top + px(140), content.bottom))
 }
 
+/** Where a phone call goes: in the middle of the content's top edge, narrower than a message, as it stays. */
+fun CarLayout.call(): Rect {
+    fun px(dp: Int) = dp * densityDpi / 160
+    val width = minOf(content.width() - px(28), px(380))
+    val left = content.left + (content.width() - width) / 2
+    val top = content.top + px(14)
+    return Rect(left, top, left + width, minOf(top + px(148), content.bottom))
+}
+
 /** Where the assistant goes: a card at the bottom right that leaves the map and music visible, with room for an answer. */
 fun CarLayout.assistant(): Rect {
     fun px(dp: Int) = dp * densityDpi / 160

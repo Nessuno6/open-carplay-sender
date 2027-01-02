@@ -105,12 +105,11 @@ internal class CallAudio(private val context: Context) {
     }
 
     private var volumeBefore: Int? = null
-    private var silentPieces = 0
 
     /** Silences the phone itself, or the user would hear the other person twice. */
     @Synchronized
     fun silencePhone() {
-        silentPieces = 0
+        if (volumeBefore != null) return
         val before = audio.getStreamVolume(AudioManager.STREAM_VOICE_CALL)
         volumeBefore = before
         try {
@@ -121,16 +120,6 @@ internal class CallAudio(private val context: Context) {
         } catch (e: RuntimeException) { // then the user hears it twice
             ServiceLog.w(TAG, "Could not silence the phone", e)
         }
-    }
-
-    /** Looks at what comes from the call. If silencing the phone took the sound away for the car too, that is undone. */
-    @Synchronized
-    fun onHeard(pcm: ByteArray, length: Int) {
-        if (volumeBefore == null) return
-        if ((0 until length).any { pcm[it] != 0.toByte() }) { silentPieces = 0; return }
-        if (++silentPieces < SILENT_PIECES) return
-        ServiceLog.i(TAG, "Nothing at all comes from the call, so the phone may sound again")
-        unsilencePhone()
     }
 
     @Synchronized
@@ -173,7 +162,5 @@ internal class CallAudio(private val context: Context) {
         const val MOBILE = 1
         const val INTERNET = 2
         private const val USAGE_CALL_ASSISTANT = 17
-        /** Of 20 ms: six seconds. */
-        private const val SILENT_PIECES = 300
     }
 }

@@ -110,6 +110,7 @@ class CarLauncherTest {
         for ((width, height, dpi) in listOf(Triple(1280, 720, 200), Triple(1180, 480, 133), Triple(800, 480, 133), Triple(720, 1280, 200))) {
             val layout = CarLauncher.layout(width, height, dpi)
             assertTrue(layout.content.contains(layout.messageAlert()))
+            assertTrue(layout.content.contains(layout.call()))
             assertTrue(layout.content.contains(layout.assistant()))
         }
     }

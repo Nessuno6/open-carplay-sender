@@ -76,7 +76,8 @@ internal fun Sidebar(host: CarLauncherHost, catalog: AppCatalog?) {
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(gap)
         ) {
-            Status()
+            val call = state.call
+            if (call != null) CallPill(call, host::showCall) else Status()
             if (state.assistant != null) AssistantSlot(catalog, state.assistant, icon, host::talkToAssistant)
             for (app in listOfNotNull(map, music, phone).distinct()) {
                 AppSlot(app, active = app.packageName in state.visibleApps, icon) { host.open(app.packageName) }

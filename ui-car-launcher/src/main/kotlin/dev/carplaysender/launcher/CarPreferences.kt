@@ -58,7 +58,7 @@ const val NOTIFICATION_SOUNDS = "Notification sounds"
 const val NOTIFICATION_SOUNDS_HINT = "Without this, notifications make no sound while your car is connected, and the music stays as loud as it is"
 
 const val PHONE_CALLS = "Phone calls over CarPlay"
-const val PHONE_CALLS_HINT = "Normal calls use the car's speakers and microphone. Calls on Bluetooth stay there, and emergency calls stay on the phone"
+const val PHONE_CALLS_HINT = "Normal calls use the car's speakers and microphone, and the car shows who calls. For that, the app may see, answer and end your calls while this is on. Calls on Bluetooth stay there, and emergency calls stay on the phone"
 
 val STYLE_CHOICES = listOf(AppStyle.ONE_UI to "One UI", AppStyle.EXPRESSIVE to "M3 Expressive")
 

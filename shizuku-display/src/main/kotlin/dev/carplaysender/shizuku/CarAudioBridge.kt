@@ -41,8 +41,7 @@ internal class CarAudioBridge(private val shell: Context) {
         closeCapture(channel)
         ensureShellIdentity()
         if (channel == CHANNEL_CALL) {
-            return@asShell startCapture(channel, sampleRate, channels, { call.openFromCaller(sampleRate, channels) }, {}, call::onHeard)
-                .also { call.silencePhone() }
+            return@asShell startCapture(channel, sampleRate, channels, { call.openFromCaller(sampleRate, channels) }, {})
         }
 
         val usages = when (channel) {
@@ -96,13 +95,13 @@ internal class CarAudioBridge(private val shell: Context) {
         startCapture(channel, sampleRate, channels, { createRecordSink(policy, mix) }, { unregisterPolicy(policy) })
     }
 
-    private fun startCapture(channel: Int, sampleRate: Int, channels: Int, create: () -> AudioRecord, release: () -> Unit, onSound: (ByteArray, Int) -> Unit = { _, _ -> }): ParcelFileDescriptor {
+    private fun startCapture(channel: Int, sampleRate: Int, channels: Int, create: () -> AudioRecord, release: () -> Unit): ParcelFileDescriptor {
         val pipe = ParcelFileDescriptor.createPipe()
         val readEnd = pipe[0]
         val writeEnd = pipe[1]
 
         val session = try {
-            CaptureSession(channel, create, release, onSound, writeEnd, sampleRate, channels)
+            CaptureSession(channel, create, release, writeEnd, sampleRate, channels)
         } catch (e: Throwable) {
             runCatching { readEnd.close() }
             runCatching { writeEnd.close() }
@@ -119,6 +118,12 @@ internal class CarAudioBridge(private val shell: Context) {
     fun closeCapture(channel: Int) {
         captures.remove(channel)?.let { stopSoon("capture ch=$channel", it::stop) }
         if (channel == CHANNEL_CALL) call.unsilencePhone()
+    }
+
+    /** Only during a mobile call in the car; ends with its capture at the latest. */
+    @Synchronized
+    fun setPhoneSilent(silent: Boolean) = asShell {
+        if (!silent) call.unsilencePhone() else if (CHANNEL_CALL in captures) call.silencePhone()
     }
 
     /**
@@ -314,7 +319,6 @@ internal class CarAudioBridge(private val shell: Context) {
         private val channel: Int,
         private val create: () -> AudioRecord,
         private val release: () -> Unit,
-        private val onSound: (ByteArray, Int) -> Unit,
         private val writeEnd: ParcelFileDescriptor,
         sampleRate: Int,
         channels: Int
@@ -334,10 +338,7 @@ internal class CarAudioBridge(private val shell: Context) {
                     while (running.get()) {
                         val n = record.read(buf, 0, buf.size)
                         when {
-                            n > 0 -> {
-                                onSound(buf, n)
-                                out.write(buf, 0, n)
-                            }
+                            n > 0 -> out.write(buf, 0, n)
                             n == 0 -> continue
                             else -> {
                                 // Cellular calls can tear down submix captures (ERROR_DEAD_OBJECT = -6).

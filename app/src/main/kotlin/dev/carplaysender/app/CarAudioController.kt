@@ -17,6 +17,7 @@ import dev.carplaysender.protocol.session.CarPlayAudio
 import dev.carplaysender.protocol.session.ModeChangeRequest
 import dev.carplaysender.protocol.session.Modes
 import dev.carplaysender.protocol.session.SessionControl
+import dev.carplaysender.launcher.CarCall
 import dev.carplaysender.shizuku.ICarDisplayService
 import dev.carplaysender.transport.AudioFrameDecoder
 import dev.carplaysender.transport.AudioFrameEncoder
@@ -748,6 +749,11 @@ class CarAudioController(
             log("$name audio active (${fmt.codec}@${fmt.sampleRate}Hz)")
             var carMic = false
             val caller = SoundLevel(fmt.sampleRate).also { heard = it }
+            val tone = RingingTone(fmt.sampleRate)
+            val silence = PhoneSilence { silent ->
+                log(if (silent) "The phone itself is quiet during the call" else "Nothing came from the call, so the phone may sound again")
+                runCatching { svc.setPhoneSilent(silent) }
+            }
 
             val buf = ByteArray(fmt.samplesPerPacket * fmt.channels * 2)
             ParcelFileDescriptor.AutoCloseInputStream(downlinkPfd).use { input ->
@@ -757,6 +763,15 @@ class CarAudioController(
                     if (!carMic && link.micFrames > 0) {
                         carMic = true
                         link.useCarMic()
+                    }
+                    if (mobile) {
+                        val ringing = when (CarPhone.call.value?.state) {
+                            null -> null
+                            CarCall.State.DIALING -> true
+                            else -> false
+                        }
+                        silence.onSound(buf.any { it != 0.toByte() }, ringing, System.currentTimeMillis())
+                        if (ringing == true && !isAudible(buf, read)) tone.fill(buf)
                     }
                     caller.add(buf.copyOf(read))
                     encoder.encode(buf, 0, read)

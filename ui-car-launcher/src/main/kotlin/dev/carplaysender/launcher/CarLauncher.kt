@@ -48,6 +48,8 @@ data class CarUiState(
     val media: MediaController? = null,
     /** The message on screen right now. */
     val message: CarMessage? = null,
+    /** The phone call going on. */
+    val call: CarCall? = null,
     /** The car's own screen; null if there is no car to go back to. */
     val car: CarScreenLink? = null
 )
@@ -90,6 +92,12 @@ interface CarLauncherHost {
     fun replyToMessage(text: String)
     /** Closes the message, and stops reading it. */
     fun dismissMessage()
+    fun answerCall()
+    /** Declines a call that rings, and hangs up any other. */
+    fun endCall()
+    fun muteCall()
+    /** Brings the call's card back. */
+    fun showCall()
     /** Leaves for the car's own screen. */
     fun showCar()
 }

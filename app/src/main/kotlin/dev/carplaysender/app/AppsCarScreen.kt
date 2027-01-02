@@ -43,6 +43,9 @@ import dev.carplaysender.launcher.HomeActivity
 import dev.carplaysender.launcher.CarMessage
 import dev.carplaysender.launcher.MapBarActivity
 import dev.carplaysender.launcher.MessageAlertActivity
+import dev.carplaysender.launcher.CallActivity
+import dev.carplaysender.launcher.CarCall
+import dev.carplaysender.launcher.call
 import dev.carplaysender.launcher.AssistantLight
 import dev.carplaysender.launcher.Assistants
 import dev.carplaysender.launcher.assistant
@@ -137,6 +140,7 @@ class AppsCarScreen(
     private val mapBar = ComponentName(context, MapBarActivity::class.java)
     private val taskbar = ComponentName(context, TaskbarActivity::class.java)
     private val messageAlert = ComponentName(context, MessageAlertActivity::class.java)
+    private val callCard = ComponentName(context, CallActivity::class.java)
     /** Windows that take no keys, so the knob skips them. */
     private val keyless = setOf(handle, sideHandle, mapTop, mapBar, taskbar)
     private val assistants = Assistants.installed(context)
@@ -182,6 +186,13 @@ class AppsCarScreen(
         }
         scope.launch { CarMessages.incoming.collect(::announce) }
         scope.launch {
+            CarPhone.call.collect { call ->
+                val before = _state.value.call
+                _state.update { it.copy(call = call) } // without one, the card closes itself
+                if (call != null && (before == null || call.state == CarCall.State.INCOMING && before.state != call.state)) showCall()
+            }
+        }
+        scope.launch {
             CarMessages.removed.collect { key ->
                 // Read or dismissed on the phone. While it is being read here, let it finish.
                 if (_state.value.message?.let { it.key == key && it.state == CarMessage.State.NEW } == true) dismissMessage()
@@ -220,6 +231,8 @@ class AppsCarScreen(
     /** @param afterCommand the user just did something on the car, which a notice must not cover. */
     private suspend fun refresh(afterCommand: Boolean = false) {
         var all = display.windows()
+        // Something else may have come to the front, but a call that rings has to be seen.
+        if (_state.value.call?.state == CarCall.State.INCOMING && all.firstOrNull()?.activity != callCard) start(callCard, layout.call())
         val left = awayApps.update(all.associate { it.taskId to it.app }, display::isOnPhone)
         _state.update { it.copy(onPhone = awayApps.packages) }
         if (left.isNotEmpty()) {
@@ -756,6 +769,11 @@ class AppsCarScreen(
     }
 
     override fun dismissMessage() = messageTask { closeMessage() }
+
+    override fun answerCall() = CarPhone.answer()
+    override fun endCall() = CarPhone.end()
+    override fun muteCall() = CarPhone.toggleMute()
+    override fun showCall() = act("show the call") { if (_state.value.call != null) start(callCard, layout.call()) }
 
     /** Shows what one of the car's own buttons asks for, such as the phone. */
     fun openForCar(url: String) {

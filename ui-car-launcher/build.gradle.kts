@@ -10,6 +10,7 @@ android {
     }
     defaultConfig { minSdk = 31 }
     buildFeatures { compose = true }
+    testOptions { unitTests.isIncludeAndroidResources = true } // some tests draw windows
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

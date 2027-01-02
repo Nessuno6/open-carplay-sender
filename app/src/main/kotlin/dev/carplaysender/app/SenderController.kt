@@ -63,6 +63,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
@@ -155,6 +156,15 @@ class SenderController(
                         protocolLog.info("BT", "Auto-detected phone Bluetooth address via Shizuku: $mac")
                     }
                 }
+            }
+        }
+    }
+
+    /** Asks Shizuku to let the app follow calls, or to take that away, as the user's setting changes. */
+    fun observeCallAccess() {
+        appScope.launch {
+            combine(shizuku.state, CarPreferences.get(context).settings.map { it.phoneCalls }.distinctUntilChanged()) { state, wanted -> state to wanted }.collect { (state, wanted) ->
+                if (state is ShizukuState.Ready && wanted != CarPhone.isAllowed(context)) runCatching { state.service.followCalls(wanted) }
             }
         }
     }

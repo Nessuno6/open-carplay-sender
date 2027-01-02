@@ -146,6 +146,18 @@
             <layout android:minWidth="16dp" android:minHeight="16dp" />
         </activity>
         <activity
+            android:name=".CallActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|uiMode|keyboard|keyboardHidden|navigation|touchscreen"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:permission="android.permission.INTERNAL_SYSTEM_WINDOW"
+            android:resizeableActivity="true"
+            android:taskAffinity="dev.carplaysender.car.call"
+            android:theme="@style/Theme.Car.Handle">
+            <layout android:minWidth="16dp" android:minHeight="16dp" />
+        </activity>
+        <activity
             android:name=".MessageAlertActivity"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|uiMode|keyboard|keyboardHidden|navigation|touchscreen"
             android:excludeFromRecents="true"

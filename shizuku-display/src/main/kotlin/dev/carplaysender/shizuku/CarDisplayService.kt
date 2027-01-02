@@ -634,6 +634,24 @@ class CarDisplayService(private val base: Context) : ICarDisplayService.Stub() {
         }
     }
 
+    override fun setPhoneSilent(silent: Boolean) = reporting("setPhoneSilent") { audioBridge.setPhoneSilent(silent) }
+
+    override fun followCalls(allowed: Boolean): Boolean {
+        val token = Binder.clearCallingIdentity()
+        return try {
+            val uid = shell.packageManager.getPackageUid(base.packageName, 0) // never for another app
+            AppOpsManager::class.java.getMethod("setMode", String::class.java, Int::class.java, String::class.java, Int::class.java)
+                .invoke(shell.getSystemService(AppOpsManager::class.java), OP_MANAGE_ONGOING_CALLS, uid, base.packageName, if (allowed) AppOpsManager.MODE_ALLOWED else AppOpsManager.MODE_DEFAULT)
+            ServiceLog.i(TAG, if (allowed) "The app may follow calls" else "The app may no longer follow calls")
+            true
+        } catch (e: Exception) { // then calls only have sound in the car
+            ServiceLog.w(TAG, "Could not change whether the app may follow calls", e)
+            false
+        } finally {
+            Binder.restoreCallingIdentity(token)
+        }
+    }
+
     override fun testCall(): Int = reporting("testCall") {
         val token = Binder.clearCallingIdentity()
         try {
@@ -734,6 +752,7 @@ class CarDisplayService(private val base: Context) : ICarDisplayService.Stub() {
         const val ASSISTANT_SETTLED = 4
         const val IME_POLICY_LOCAL = 0
         const val IME_POLICY_PHONE = 1
+        const val OP_MANAGE_ONGOING_CALLS = "android:manage_ongoing_calls"
         val CALL_MODES = setOf(AudioManager.MODE_RINGTONE, AudioManager.MODE_IN_CALL, AudioManager.MODE_IN_COMMUNICATION)
 
         // DisplayManager flags that are not public API.

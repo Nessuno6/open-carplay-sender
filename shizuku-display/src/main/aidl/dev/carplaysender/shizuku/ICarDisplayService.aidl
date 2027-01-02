@@ -149,6 +149,12 @@ interface ICarDisplayService {
     /** Whether a mobile call is going on whose sound may go to the car. Never true for an emergency call. */
     boolean canCarryCall() = 32;
 
+    /** Keeps the phone's own earpiece or speaker quiet while channel 5 is open, or lets it sound again. */
+    void setPhoneSilent(boolean silent) = 33;
+
+    /** Lets this app see the phone's calls, answer and end them, or takes that away again. False if Android refused. */
+    boolean followCalls(boolean allowed) = 34;
+
     const int CALL_TEST_NO_CALL = -1;
     const int CALL_TEST_BUSY = -2;
     const int CALL_TEST_HEARD = 1;

@@ -117,13 +117,14 @@ If it still fails or asks to restart, open **Settings → Diagnostics → Report
 
 **Not confirmed yet**
 
-- Normal phone calls through CarPlay, which you turn on under **Settings → Phone calls over CarPlay**. The sound goes only between your phone and the car; nothing is recorded
+- Normal phone calls through CarPlay, which you turn on under **Settings → Phone calls over CarPlay**. The sound goes only between your phone and the car; nothing is recorded. The car shows who calls, so the app may see, answer and end your calls while this is on; names and numbers are not saved or logged
 - Assistants while the phone is locked
 - Other BMW and Mini units (NBT Evo, EntryNav2)
 
 **To do**
 
 - Make Gemini speak its answers when it is opened from the car screen.
+- Draw the sidebar, the taskbar and the other parts of the car screen together (beta.17). Each is a window of its own now, which costs graphics power and fills the phone's list of recent apps.
 - Make the car screen easier to use without touch, with only a knob such as BMW's iDrive controller.
 - Support older units that need Apple's older pairing method (MFi-SAP), if any turn up.
 
