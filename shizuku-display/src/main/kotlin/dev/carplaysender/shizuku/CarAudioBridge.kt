@@ -33,7 +33,7 @@ internal class CarAudioBridge(private val shell: Context) {
     private val call = CallAudio(shell)
 
     init {
-        call.restorePhoneMicrophone() // in case an earlier service died during a call
+        call.recover()
     }
 
     @Synchronized
@@ -41,7 +41,8 @@ internal class CarAudioBridge(private val shell: Context) {
         closeCapture(channel)
         ensureShellIdentity()
         if (channel == CHANNEL_CALL) {
-            return@asShell startCapture(channel, sampleRate, channels, { call.openFromCaller(sampleRate, channels) }, {})
+            return@asShell startCapture(channel, sampleRate, channels, { call.openFromCaller(sampleRate, channels) }, {}, call::onHeard)
+                .also { call.silencePhone() }
         }
 
         val usages = when (channel) {
@@ -95,13 +96,13 @@ internal class CarAudioBridge(private val shell: Context) {
         startCapture(channel, sampleRate, channels, { createRecordSink(policy, mix) }, { unregisterPolicy(policy) })
     }
 
-    private fun startCapture(channel: Int, sampleRate: Int, channels: Int, create: () -> AudioRecord, release: () -> Unit): ParcelFileDescriptor {
+    private fun startCapture(channel: Int, sampleRate: Int, channels: Int, create: () -> AudioRecord, release: () -> Unit, onSound: (ByteArray, Int) -> Unit = { _, _ -> }): ParcelFileDescriptor {
         val pipe = ParcelFileDescriptor.createPipe()
         val readEnd = pipe[0]
         val writeEnd = pipe[1]
 
         val session = try {
-            CaptureSession(channel, create, release, writeEnd, sampleRate, channels)
+            CaptureSession(channel, create, release, onSound, writeEnd, sampleRate, channels)
         } catch (e: Throwable) {
             runCatching { readEnd.close() }
             runCatching { writeEnd.close() }
@@ -117,6 +118,7 @@ internal class CarAudioBridge(private val shell: Context) {
     @Synchronized
     fun closeCapture(channel: Int) {
         captures.remove(channel)?.let { stopSoon("capture ch=$channel", it::stop) }
+        if (channel == CHANNEL_CALL) call.unsilencePhone()
     }
 
     /**
@@ -137,11 +139,9 @@ internal class CarAudioBridge(private val shell: Context) {
         closeMicInjection()
         ensureShellIdentity()
         if (uid == UID_PHONE_CALL) {
-            val restore = call::restorePhoneMicrophone
-            return@asShell startMic(uid, sampleRate, channels, { call.openToCaller(sampleRate, channels) }, restore, restore) {
-                call.keepPhoneMicrophoneOff()
-                !call.isMutedByUser
-            }
+            val speaking = call.startSpeaking()
+            val end = { call.stopSpeaking(speaking) }
+            return@asShell startMic(uid, sampleRate, channels, { call.openVoiceToCaller(sampleRate, channels) }, end, end) { call.mayBeHeard(speaking) }
         }
 
         val ruleBuilder = newMixingRuleBuilder(MIX_ROLE_INJECTOR)
@@ -205,7 +205,7 @@ internal class CarAudioBridge(private val shell: Context) {
     fun closeAll() {
         captures.keys.toList().forEach(::closeCapture)
         closeMicInjection()
-        call.restorePhoneMicrophone() // now, because this process is about to end
+        call.restore()
     }
 
     /**
@@ -314,6 +314,7 @@ internal class CarAudioBridge(private val shell: Context) {
         private val channel: Int,
         private val create: () -> AudioRecord,
         private val release: () -> Unit,
+        private val onSound: (ByteArray, Int) -> Unit,
         private val writeEnd: ParcelFileDescriptor,
         sampleRate: Int,
         channels: Int
@@ -333,7 +334,10 @@ internal class CarAudioBridge(private val shell: Context) {
                     while (running.get()) {
                         val n = record.read(buf, 0, buf.size)
                         when {
-                            n > 0 -> out.write(buf, 0, n)
+                            n > 0 -> {
+                                onSound(buf, n)
+                                out.write(buf, 0, n)
+                            }
                             n == 0 -> continue
                             else -> {
                                 // Cellular calls can tear down submix captures (ERROR_DEAD_OBJECT = -6).

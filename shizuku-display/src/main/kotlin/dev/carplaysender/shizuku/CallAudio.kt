@@ -3,6 +3,7 @@ package dev.carplaysender.shizuku
 import android.annotation.SuppressLint
 import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioRecord
@@ -57,23 +58,113 @@ internal class CallAudio(private val context: Context) {
         builder.javaClass.getMethod("setCallRedirectionMode", Int::class.java).invoke(builder, mode)
     }
 
-    /**
-     * Turns the phone's own microphone off, or the other person would hear the car twice. This goes past AudioManager,
-     * so that the call screen's Mute button does not change, and [isMutedByUser] still tells what the user wants.
-     */
-    fun keepPhoneMicrophoneOff() {
-        val system = Class.forName("android.media.AudioSystem")
-        if (system.getMethod("isMicrophoneMuted").invoke(null) == true) return
-        system.getMethod("muteMicrophone", Boolean::class.java).invoke(null, true)
+    /** The way that reached the other person in a test with the phone's microphone off. */
+    fun openVoiceToCaller(rate: Int, channels: Int): AudioTrack {
+        val toCall = audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS).firstOrNull { it.type == AudioDeviceInfo.TYPE_TELEPHONY }
+            ?: return openToCaller(rate, channels)
+        val voice = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
+        val track = openToCaller(rate, channels, redirection = null, voice)
+        if (track.setPreferredDevice(toCall)) return track
+        track.release()
+        return openToCaller(rate, channels)
     }
 
-    /** The Mute button of the call screen. */
-    val isMutedByUser: Boolean get() = audio.isMicrophoneMute
+    private val system = Class.forName("android.media.AudioSystem")
+    private fun isMicrophoneOff() = system.getMethod("isMicrophoneMuted").invoke(null) == true
+    private var mute: MuteWatch? = null
 
-    /** Undoes [keepPhoneMicrophoneOff], unless the user has muted the call. Harmless at any time. */
-    fun restorePhoneMicrophone() {
-        runCatching { if (!isMutedByUser) audio.isMicrophoneMute = false }
-            .onFailure { ServiceLog.w(TAG, "Could not turn the phone's microphone on again", it) }
+    /** The phone's own microphone goes off, or the other person would hear the car twice. Pass the result to the others. */
+    @Synchronized
+    fun startSpeaking(): MuteWatch {
+        // Past AudioManager, so that the call screen's Mute button stays as it is where Android tells them apart.
+        return MuteWatch(::isMicrophoneOff, { audio.isMicrophoneMute }, { system.getMethod("muteMicrophone", Boolean::class.java).invoke(null, true) })
+            .also { mute = it }
+    }
+
+    /** Whether the other person may hear the car now. Ask several times a second. */
+    @Synchronized
+    fun mayBeHeard(watch: MuteWatch): Boolean {
+        if (mute !== watch) return false // just ended
+        val before = watch.isMuted
+        val first = !watch.hasStarted
+        watch.check()
+        if (first || watch.isMuted != before) ServiceLog.i(TAG, "The phone's microphone is off ${isMicrophoneOff()}, muted by the user ${watch.isMuted}, Mute button ${if (watch.isBlind) "cannot be seen" else "can be seen"}")
+        return !watch.isMuted
+    }
+
+    /** Does nothing if another call has started meanwhile. */
+    @Synchronized
+    fun stopSpeaking(watch: MuteWatch) {
+        if (mute !== watch) return
+        mute = null
+        setMicrophoneMute(watch.isMuted && audio.mode == AudioManager.MODE_IN_CALL)
+    }
+
+    private fun setMicrophoneMute(on: Boolean) {
+        runCatching { audio.isMicrophoneMute = on }.onFailure { ServiceLog.w(TAG, "Could not set the phone's microphone", it) }
+    }
+
+    private var volumeBefore: Int? = null
+    private var silentPieces = 0
+
+    /** Silences the phone itself, or the user would hear the other person twice. */
+    @Synchronized
+    fun silencePhone() {
+        silentPieces = 0
+        val before = audio.getStreamVolume(AudioManager.STREAM_VOICE_CALL)
+        volumeBefore = before
+        try {
+            audio.adjustStreamVolume(AudioManager.STREAM_VOICE_CALL, AudioManager.ADJUST_MUTE, 0)
+            val muted = audio.isStreamMute(AudioManager.STREAM_VOICE_CALL)
+            if (!muted) audio.setStreamVolume(AudioManager.STREAM_VOICE_CALL, audio.getStreamMinVolume(AudioManager.STREAM_VOICE_CALL), 0)
+            ServiceLog.i(TAG, "The phone's own sound: muted $muted, volume ${audio.getStreamVolume(AudioManager.STREAM_VOICE_CALL)}, before $before")
+        } catch (e: RuntimeException) { // then the user hears it twice
+            ServiceLog.w(TAG, "Could not silence the phone", e)
+        }
+    }
+
+    /** Looks at what comes from the call. If silencing the phone took the sound away for the car too, that is undone. */
+    @Synchronized
+    fun onHeard(pcm: ByteArray, length: Int) {
+        if (volumeBefore == null) return
+        if ((0 until length).any { pcm[it] != 0.toByte() }) { silentPieces = 0; return }
+        if (++silentPieces < SILENT_PIECES) return
+        ServiceLog.i(TAG, "Nothing at all comes from the call, so the phone may sound again")
+        unsilencePhone()
+    }
+
+    @Synchronized
+    fun unsilencePhone() {
+        val before = volumeBefore ?: return
+        volumeBefore = null
+        try {
+            unmuteCalls()
+            if (audio.getStreamVolume(AudioManager.STREAM_VOICE_CALL) < before) audio.setStreamVolume(AudioManager.STREAM_VOICE_CALL, before, 0)
+        } catch (e: RuntimeException) {
+            ServiceLog.w(TAG, "Could not turn the phone's sound on again", e)
+        }
+    }
+
+    private fun unmuteCalls() {
+        if (audio.isStreamMute(AudioManager.STREAM_VOICE_CALL)) audio.adjustStreamVolume(AudioManager.STREAM_VOICE_CALL, AudioManager.ADJUST_UNMUTE, 0)
+    }
+
+    /** Puts microphone and earpiece right, in case an earlier service died during a call. Nobody mutes them between calls. */
+    fun recover() {
+        if (audio.mode != AudioManager.MODE_NORMAL) return
+        runCatching {
+            if (isMicrophoneOff()) {
+                ServiceLog.i(TAG, "Turning the phone's microphone on again")
+                setMicrophoneMute(false) // Android keeps it off if the user's privacy setting says so
+            }
+            unmuteCalls()
+        }.onFailure { ServiceLog.w(TAG, "Could not check the phone's microphone", it) }
+    }
+
+    /** At once, because this process is about to end. */
+    fun restore() {
+        mute?.let(::stopSpeaking)
+        unsilencePhone()
     }
 
     companion object {
@@ -82,5 +173,7 @@ internal class CallAudio(private val context: Context) {
         const val MOBILE = 1
         const val INTERNET = 2
         private const val USAGE_CALL_ASSISTANT = 17
+        /** Of 20 ms: six seconds. */
+        private const val SILENT_PIECES = 300
     }
 }

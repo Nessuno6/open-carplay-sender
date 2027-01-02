@@ -732,6 +732,7 @@ class CarAudioController(
         fun goesOn() = if (mobile) mobileCallGoesToCar() else audioManager.mode == AudioManager.MODE_IN_COMMUNICATION
         val link = VoiceLink(svc, if (mobile) UID_PHONE_CALL else UID_PRESET_VOICE_COMMUNICATION)
         var active = false
+        var heard: SoundLevel? = null
         var encoder: AudioFrameEncoder? = null
 
         try {
@@ -746,6 +747,7 @@ class CarAudioController(
             }
             log("$name audio active (${fmt.codec}@${fmt.sampleRate}Hz)")
             var carMic = false
+            val caller = SoundLevel(fmt.sampleRate).also { heard = it }
 
             val buf = ByteArray(fmt.samplesPerPacket * fmt.channels * 2)
             ParcelFileDescriptor.AutoCloseInputStream(downlinkPfd).use { input ->
@@ -756,6 +758,7 @@ class CarAudioController(
                         carMic = true
                         link.useCarMic()
                     }
+                    caller.add(buf.copyOf(read))
                     encoder.encode(buf, 0, read)
                 }
             }
@@ -774,6 +777,7 @@ class CarAudioController(
             }
             log("$name audio ended (microphone packets=${link.micFrames}, unusable=${link.unusablePackets})")
             if (link.hasMic) log("The car's microphone heard: ${link.describeMic()}")
+            heard?.let { log("The other person was heard: ${it.describe()}") }
         }
         return active
     }
