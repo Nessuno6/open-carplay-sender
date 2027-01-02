@@ -164,6 +164,8 @@ If the car sent `0x4301` with an address, that is used first. Otherwise the app 
 
 The car then connects and sends `GET /ctrl-int/1/connect`. The phone answers `200 OK` and looks for the AirPlay service again. Android hides the real Bluetooth address from apps, so it is read through Shizuku or entered in Settings. Without it a random address is used, which the car may ignore.
 
+Some receivers advertise `_carplay-ctrl._tcp` themselves. That service is not the one for sessions: it answered `/info` with `200` and no body. The app ignores it when it looks for an address, and goes on to the next address if `/info` is empty or unreadable.
+
 **Guessing.** If nothing answers, common ports on the gateway are scanned once.
 
 Addresses are tried in this order for up to 25 seconds: `0x4301`, mDNS, open ports from the scan, then ports 7000, 5000 and 7001 on the gateway. This search uses only IPv4 addresses.
@@ -195,7 +197,9 @@ It is sent twice: before pairing, when the answer cannot be trusted and serves o
 | `modes` | Who owns the screen and sound at first. Only logged |
 | `keepAliveSendStatsAsBody` | Chooses the keep-alive form in [section 14](#14-keeping-the-session-alive-and-ending-it) |
 
-A tablet receiver (AirPlay 320.17.6) answers the first `/info` with 455. On 401, 403, 455 or 470 the app pairs without it and stores the pairing under the car's Bluetooth address, or its network address without Bluetooth. If pairing gets 455 too, it tries again for up to 25 seconds. Status: **Unit-tested**; whether pairing first satisfies that receiver is **Assumed**.
+Some receivers answer the first `/info` with 455 (seen with AirPlay 320.17.6 and 450.14.1). On 401, 403, 455 or 470 the app pairs without it and stores the pairing under the car's Bluetooth address, or its network address without Bluetooth. If pairing gets 455 too, it tries again for up to 25 seconds. Status: pairing first is confirmed with an Ottocast CPA-300 adapter (AirPlay 320.17.6), which paired and encrypted without `/info`.
+
+That adapter answers 455 to the encrypted `/info` too. The app then goes on to the session SETUP and asks again afterwards, as it does for a Mini. That it answers by then is **Assumed**.
 
 Some cars leave out `displays` (**Car-specific**). The app then asks again with a `qualifier` list naming the keys it wants, then with the headers of an older AirPlay client, and again after the session SETUP. If the display is still missing it assumes 800×480 at 60 fps.
 

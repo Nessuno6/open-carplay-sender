@@ -273,8 +273,7 @@ class CarPlayCtrlAdvertiser(
                     if (parsed.isResponse) {
                         aggregator.add(parsed)
                         for (svc in aggregator.resolvedServices(fallbackHost = senderIp)) {
-                            val lower = svc.serviceType.lowercase()
-                            if (svc.host !in ownAddresses && ("_airplay._tcp" in lower || "_carplay" in lower)) {
+                            if (svc.host !in ownAddresses && svc.takesSessions) {
                                 onAirPlayService(svc)
                             }
                         }

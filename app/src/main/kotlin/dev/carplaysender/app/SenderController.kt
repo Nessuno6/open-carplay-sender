@@ -25,6 +25,7 @@ import dev.carplaysender.protocol.net.MdnsProbe
 import dev.carplaysender.protocol.session.CarPlayAudio
 import dev.carplaysender.protocol.session.CarPlaySession
 import dev.carplaysender.protocol.session.ModeChangeRequest
+import dev.carplaysender.protocol.session.NotAReceiverException
 import dev.carplaysender.protocol.session.ProtocolLog
 import dev.carplaysender.protocol.session.ReceiverIdentityChangedException
 import dev.carplaysender.protocol.session.ReceiverNotReadyException
@@ -474,7 +475,7 @@ class SenderController(
                     }
                 }
 
-                val combinedMdns = (mdnsServices + passiveAirPlay).distinctBy { "${it.serviceType}|${it.host}:${it.port}" }
+                val combinedMdns = (mdnsServices + passiveAirPlay).filter { it.takesSessions }.distinctBy { "${it.serviceType}|${it.host}:${it.port}" }
                 val candidates = buildCandidates(startInfo, combinedMdns, invitation?.remoteHost ?: network.gatewayHost, network.localHost(), extraOpenPorts)
                 if (candidates.isEmpty()) throw IOException("Head unit sent no usable address")
 
@@ -493,6 +494,9 @@ class SenderController(
                         lastError = e
                         protocolLog.info("SESSION", "${candidate.host}:${candidate.port}: ${e.message}")
                         break // this is the right address, so other ports are no use
+                    } catch (e: NotAReceiverException) {
+                        lastError = e
+                        protocolLog.info("SESSION", "${candidate.host}:${candidate.port}: ${e.message}; trying the next address")
                     } catch (e: ConnectException) {
                         lastError = e
                         protocolLog.info("SESSION", "${candidate.host}:${candidate.port} refused (${e.message})")
@@ -560,10 +564,7 @@ class SenderController(
 
         // 2. Discovered CarPlay/AirPlay mDNS services ONLY (never arbitrary local services)
         val sortedMdns = mdnsServices
-            .filter { svc ->
-                val t = svc.serviceType.lowercase()
-                "_airplay._tcp" in t || "_carplay" in t
-            }
+            .filter { it.takesSessions }
             .sortedBy { svc ->
                 if ("_airplay._tcp" in svc.serviceType.lowercase()) 0 else 1
             }

@@ -73,8 +73,12 @@ class MockReceiver(private val setupCode: String = "3939") : AutoCloseable {
     @Volatile var neverListDisplays: Boolean = false
     /** When non-null, rejects /pair-setup and /pair-verify with 403 unless X-Apple-HKP matches. */
     @Volatile var requiredHkp: String? = null
+    /** When true, answers 200 to GET /info but says nothing, as a `_carplay-ctrl._tcp` service does. */
+    @Volatile var emptyInfo: Boolean = false
     /** When true, answers 455 to GET /info until the connection is encrypted. */
     @Volatile var refuseInfoBeforeAuth: Boolean = false
+    /** When true, answers 455 to GET /info until the session SETUP, even on an encrypted connection. */
+    @Volatile var refuseInfoBeforeSetup: Boolean = false
     /** When true, answers 455 to pairing as well. */
     @Volatile var refusePairing: Boolean = false
     /** When true, accepts the session SETUP and then hangs up, as a Mini without a Bluetooth link does. */
@@ -125,6 +129,7 @@ class MockReceiver(private val setupCode: String = "3939") : AutoCloseable {
         var cipher: HapEncryptedStream? = null
         val pairing = Pairing()
         var plain = ByteArray(0)
+        var sessionSetUp = false
         val buffer = ByteArray(8192)
         while (true) {
             val n = socket.getInputStream().read(buffer)
@@ -142,17 +147,21 @@ class MockReceiver(private val setupCode: String = "3939") : AutoCloseable {
                     socket.getOutputStream().write(cipher?.encrypt(forbidden) ?: forbidden)
                     continue
                 }
-                if (cipher == null && (path == "/info" && refuseInfoBeforeAuth || path.startsWith("/pair-") && refusePairing)) {
-                    val refused = "RTSP/1.0 455 Method Not Valid In This State\r\nCSeq: ${request.cSeq}\r\nContent-Length: 0\r\n\r\n"
-                    socket.getOutputStream().write(refused.toByteArray())
+                if (cipher == null && (path == "/info" && refuseInfoBeforeAuth || path.startsWith("/pair-") && refusePairing) ||
+                    path == "/info" && refuseInfoBeforeSetup && !sessionSetUp
+                ) {
+                    val refused = "RTSP/1.0 455 Method Not Valid In This State\r\nCSeq: ${request.cSeq}\r\nContent-Length: 0\r\n\r\n".toByteArray()
+                    socket.getOutputStream().write(cipher?.encrypt(refused) ?: refused)
                     continue
                 }
+                if (request.method == "SETUP") sessionSetUp = true
                 if (request.method == "SETUP" && refuses(request)) {
                     val refused = "RTSP/1.0 400 Bad Request\r\nCSeq: ${request.cSeq}\r\nContent-Length: 0\r\n\r\n".toByteArray()
                     socket.getOutputStream().write(cipher?.encrypt(refused) ?: refused)
                     continue
                 }
                 val body = when {
+                    path == "/info" && emptyInfo -> ByteArray(0)
                     path == "/info" -> {
                         val reqDict = if (request.body.isNotEmpty()) BplistDecoder.decode(request.body) as? PDict else null
                         val qualified = reqDict?.array("qualifier").orEmpty().filterIsInstance<PString>().map { it.value }.toSet()

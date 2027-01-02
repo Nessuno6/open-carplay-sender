@@ -102,6 +102,9 @@ data class SenderDescription(val name: String, val deviceId: String, val osVersi
 class ReceiverIdentityChangedException(val receiverName: String, cause: Throwable) :
     IOException("$receiverName no longer proves the identity it was paired with", cause)
 
+/** What answered is not an AirPlay service, so another address may be the right one. */
+class NotAReceiverException(what: String) : IOException("This is not the car's CarPlay service ($what)")
+
 /** The head unit's AirPlay service is there but does not take a session yet. Trying again soon may work. */
 class ReceiverNotReadyException(what: String, cause: Throwable) : IOException("The car is not ready for CarPlay yet ($what)", cause)
 
@@ -137,7 +140,13 @@ class CarPlaySession(
             val rtsp = RtspClient(control, hostPort(host, port), log)
             onStage(SessionStage.RtspSetup("GET /info"))
             val preInfo = try {
-                val plist = rtsp.request("GET", "/info").bodyAsPlist()
+                val answer = rtsp.request("GET", "/info")
+                val plist = try {
+                    answer.bodyAsPlist()
+                } catch (e: IllegalArgumentException) {
+                    throw NotAReceiverException("unreadable answer to /info")
+                }
+                if (plist !is PlistValue.PDict) throw NotAReceiverException(if (plist == null) "empty answer to /info" else "odd answer to /info")
                 log.info("INFO", "Pre-auth: ${ReceiverInfo.summarize(plist)}")
                 ReceiverInfo.parseIdentity(plist).also { log.info("INFO", "${it.name} (${it.model}, AirPlay ${it.sourceVersion})") }
             } catch (e: RtspStatusException) {
@@ -145,6 +154,8 @@ class CarPlaySession(
                 // Nothing in this answer is needed to pair, and it is asked for again afterwards.
                 log.info("INFO", "No /info before pairing (${e.status}); pairing first")
                 ReceiverIdentityInfo("CarPlay receiver", knownAs, model = "", sourceVersion = "", features = 0L)
+            } catch (e: NotAReceiverException) {
+                throw e
             } catch (e: IOException) {
                 throw ReceiverNotReadyException("no answer", e)
             }
@@ -169,10 +180,16 @@ class CarPlaySession(
      * Fetches encrypted GET /info. Some head units (such as BMW/Mini EntryEVO) omit `displays`
      * on a bare 0-byte GET /info; when absent we also try a qualified plist request and an
      * AirPlay-versioned header request, merging any newly returned keys into the base dictionary.
+     * A receiver that answers 455 even now is asked again after the session SETUP; until then the result is empty.
      */
     private suspend fun fetchDetailedInfo(rtsp: RtspClient, stage: String): PlistValue.PDict {
-        val base = rtsp.request("GET", "/info").bodyAsPlist() as? PlistValue.PDict
-            ?: throw IllegalArgumentException("/info is not a dictionary")
+        val base = try {
+            rtsp.request("GET", "/info").bodyAsPlist() as? PlistValue.PDict ?: throw IllegalArgumentException("/info is not a dictionary")
+        } catch (e: RtspStatusException) {
+            if (e.status != NOT_VALID_IN_THIS_STATE) throw e
+            log.info("INFO", "$stage: /info still refused (${e.status})")
+            PlistValue.PDict(emptyMap())
+        }
         log.info("INFO", "$stage: ${ReceiverInfo.summarize(base)}")
         if (ReceiverInfo.hasDisplay(base)) return base
 

@@ -2,11 +2,21 @@ package dev.carplaysender.protocol
 
 import dev.carplaysender.protocol.net.MdnsProbe
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.io.ByteArrayOutputStream
 
 class MdnsProbeTest {
+
+    @Test
+    fun `only AirPlay services take sessions, not the one for invitations`() {
+        fun service(type: String) = MdnsProbe.ResolvedService(type, "Car", "192.168.1.101", 7000, emptyMap())
+        assertTrue(service("_airplay._tcp.local").takesSessions)
+        assertTrue(service("_airplay._tcp.").takesSessions)
+        assertFalse(service("_carplay-ctrl._tcp.local").takesSessions)
+        assertFalse(service("_adb._tcp.local").takesSessions)
+    }
 
     @Test
     fun `encodePtrQuery builds valid DNS-SD query with QU bit`() {

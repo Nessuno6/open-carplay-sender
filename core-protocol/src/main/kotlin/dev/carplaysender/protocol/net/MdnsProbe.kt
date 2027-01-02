@@ -81,7 +81,14 @@ object MdnsProbe {
         val host: String,
         val port: Int,
         val txt: Map<String, String>
-    )
+    ) {
+        /**
+         * Whether a CarPlay session can be opened here. `_carplay-ctrl._tcp` only takes invitations; some
+         * receivers offer it too, and answer `/info` there with nothing.
+         */
+        val takesSessions: Boolean
+            get() = serviceType.lowercase().let { "_airplay._tcp" in it || "_carplay" in it && "_carplay-ctrl" !in it }
+    }
 
     /** Encodes a DNS query containing one PTR question per service type. */
     fun encodePtrQuery(serviceTypes: List<String>, unicastResponse: Boolean = true): ByteArray =

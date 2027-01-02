@@ -378,6 +378,30 @@ class CarPlaySessionTest {
     }
 
     @Test
+    fun `a service that answers info with nothing is not taken for the car`() {
+        receiver.emptyInfo = true
+        assertThrows<NotAReceiverException> {
+            runBlocking { withTimeout(10_000) { session(Delegate()).run("127.0.0.1", receiver.port) } }
+        }
+        assertTrue(receiver.requests.none { "/pair-" in it })
+    }
+
+    @Test
+    fun `a head unit that answers 455 to info until SETUP still shows its picture at the right size`() = runBlocking {
+        receiver.refuseInfoBeforeSetup = true
+        val delegate = Delegate()
+        val running = async(Dispatchers.Default) { session(delegate).run("127.0.0.1", receiver.port) }
+        val (display, _) = withTimeout(10_000) { delegate.ready.await() }
+        assertEquals(1280 to 720, display.widthPixels to display.heightPixels)
+        receiver.sendCommand(PlistValue.PDict(mapOf("type" to PlistValue.PString("hidSendReport"),
+            "uuid" to PlistValue.PString("2a"), "hidReport" to PlistValue.PData(byteArrayOf(-2)))))
+        assertEquals(HidInputEvent.RotaryKnob(-2), delegate.hid.next()) // its input devices are known too
+
+        receiver.endSession()
+        withTimeout(5_000) { running.await() }
+    }
+
+    @Test
     fun `a head unit that answers 455 to everything is reported as not ready`() {
         receiver.refuseInfoBeforeAuth = true
         receiver.refusePairing = true

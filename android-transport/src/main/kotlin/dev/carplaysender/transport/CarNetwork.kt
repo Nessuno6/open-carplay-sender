@@ -159,10 +159,7 @@ class CarNetwork(private val context: Context, private val log: ProtocolLog) : N
                     val txtHint = service.txt.entries.take(3).joinToString(",") { "${it.key}=${it.value}" }
                     val suffix = if (txtHint.isNotEmpty()) " [$txtHint]" else ""
                     log.rx("MDNS", "$via: ${service.serviceType} '${service.instanceName}' -> ${service.host}:${service.port}$suffix")
-                    val lower = service.serviceType.lowercase()
-                    if ("_airplay._tcp" in lower || "_carplay" in lower) {
-                        firstCarPlay.complete(Unit)
-                    }
+                    if (service.takesSessions) firstCarPlay.complete(Unit)
                 }
             }
 
