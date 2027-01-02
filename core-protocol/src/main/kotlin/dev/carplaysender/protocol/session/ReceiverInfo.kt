@@ -34,7 +34,13 @@ class ReceiverInfo(
     val extendedFeatures: Set<String> = emptySet(),
     /** What the car calls its own screen, such as MINI, and its picture. */
     val carLabel: String? = null,
-    val carIcon: ByteArray? = null
+    val carIcon: ByteArray? = null,
+    /**
+     * Whether the video has to stop while the car shows its own screen, and start over on a new stream afterwards,
+     * as an iPhone does. Only for the receivers that seem to need it, an Ottocast CPA-300 and a BYD Sealion 7, whose
+     * picture did not come back otherwise. Other cars work without.
+     */
+    val stopsHiddenVideo: Boolean = false
 ) {
     val hidDeviceCount: Int get() = hidDevices.size
     val supportsAudio: Boolean get() = audioFormats.isNotEmpty()
@@ -233,7 +239,9 @@ class ReceiverInfo(
                 carLabel = info.string("oemIconLabel")?.takeIf { it.isNotBlank() },
                 // Some cars send one picture, others a list of sizes.
                 carIcon = info.array("oemIcons").orEmpty().filterIsInstance<PlistValue.PDict>()
-                    .maxByOrNull { it.int("widthPixels") ?: 0L }?.data("imageData") ?: info.data("oemIcon")
+                    .maxByOrNull { it.int("widthPixels") ?: 0L }?.data("imageData") ?: info.data("oemIcon"),
+                stopsHiddenVideo = info.string("model") == "MTCA05" ||
+                    info.string("manufacturer") == "Samuncle" && info.string("model") == "Angle"
             )
         }
 

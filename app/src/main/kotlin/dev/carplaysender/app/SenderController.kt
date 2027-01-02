@@ -25,6 +25,7 @@ import dev.carplaysender.protocol.net.MdnsProbe
 import dev.carplaysender.protocol.session.CarPlayAudio
 import dev.carplaysender.protocol.session.CarPlaySession
 import dev.carplaysender.protocol.session.ModeChangeRequest
+import dev.carplaysender.protocol.session.Modes
 import dev.carplaysender.protocol.session.NotAReceiverException
 import dev.carplaysender.protocol.session.ProtocolLog
 import dev.carplaysender.protocol.session.ReceiverIdentityChangedException
@@ -627,6 +628,7 @@ class SenderController(
         private var closed = false
         private var appsService: ICarDisplayService? = null
         @Volatile private var audio: CarAudioController? = null
+        @Volatile private var music: MusicWatch? = null
         @Volatile private var encoder: ScreenEncoder? = null
         @Volatile private var source: DisplaySource? = null
         @Volatile private var carLink: CarScreenLink? = null
@@ -656,6 +658,7 @@ class SenderController(
             val listener = { Assistants.choose(Assistants.installed(context), CarPreferences.get(context).settings.value.assistant)?.listener }
             val controller = CarAudioController(context, control, listener, { CarPreferences.get(context).settings.value.assistantHearsCar }) { protocolLog.info("AUDIO", it) }
             audio = controller
+            music = MusicWatch(context, nowPlaying) { protocolLog.info("MUSIC", it) }
             appsService?.let { controller.setService(it) }
             carLink = CarScreenLink(info.carLabel ?: "Car", info.carIcon?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }?.asImageBitmap())
             showCarScreen = {
@@ -733,7 +736,10 @@ class SenderController(
             encoder.requestKeyFrame()
         }
 
-        override fun onHidEvent(event: HidInputEvent) { source?.onHidEvent(event) }
+        override fun onHidEvent(event: HidInputEvent) {
+            music?.onCarInput(event)
+            source?.onHidEvent(event)
+        }
 
         override fun onKeyFrameRequested() { encoder?.requestKeyFrame() }
 
@@ -752,17 +758,17 @@ class SenderController(
         }
 
         override fun onRequestUi(url: String) {
-            audio?.onScreenWanted()
-            encoder?.requestKeyFrame()
+            audio?.onScreenWanted(openedApp = url.isNotEmpty())
+            encoder?.restartPicture()
             if (url.isNotEmpty()) (source as? AppsCarScreen)?.openForCar(url)
         }
 
-        override fun onChangeModes(request: ModeChangeRequest) {
-            audio?.onChangeModes(request)
-        }
+        override fun onChangeModes(request: ModeChangeRequest): Modes? = audio?.onChangeModes(request)
 
         suspend fun close() = mutex.withLock {
             closed = true
+            music?.close()
+            music = null
             audio?.close()
             audio = null
             source?.stop()

@@ -62,6 +62,7 @@ class CarNetwork(private val context: Context, private val log: ProtocolLog) : N
     private val connectivity = context.getSystemService(ConnectivityManager::class.java)
     private var network: Network? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var androidAuto: AndroidAutoWatch? = null
     /** This phone's address in the Wi-Fi Direct group; binding to it keeps sockets off other networks. */
     private var groupAddress: InetAddress? = null
     private var p2p: Pair<WifiP2pManager, WifiP2pManager.Channel>? = null
@@ -84,6 +85,7 @@ class CarNetwork(private val context: Context, private val log: ProtocolLog) : N
         } else {
             requestAccessPoint(credentials)
         }
+        androidAuto = AndroidAutoWatch(context) { log.info("WIFI", it) }.also { log.info("WIFI", "Android Auto: ${it.describe()}") }
         log.info("WIFI", "Joined ${credentials.ssid} (local ${localCarIpv4()?.hostAddress ?: "?"}, gateway ${gatewayHost ?: "unknown"})")
     }
 
@@ -574,8 +576,25 @@ class CarNetwork(private val context: Context, private val log: ProtocolLog) : N
             .build()
         val available = CompletableDeferred<Network>()
         val callback = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) { available.complete(network) }
-            override fun onLost(network: Network) = log.info("WIFI", "The phone lost the car's Wi-Fi")
+            @Volatile private var joinedAt = 0L
+            @Volatile private var signal = "unknown"
+
+            override fun onAvailable(network: Network) {
+                joinedAt = System.nanoTime()
+                available.complete(network)
+            }
+
+            override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+                val wifi = capabilities.transportInfo as? android.net.wifi.WifiInfo
+                signal = "${capabilities.signalStrength} dBm" + (wifi?.let { ", ${it.frequency} MHz, ${it.linkSpeed} Mbps" } ?: "")
+            }
+
+            /** Who let go is not said, but a good signal until the end speaks against bad reception. */
+            override fun onLost(network: Network) = log.info(
+                "WIFI", "The phone lost the car's Wi-Fi after ${(System.nanoTime() - joinedAt) / 1_000_000_000} s " +
+                    "(last signal $signal, Android Auto: ${androidAuto?.describe()})"
+            )
+
             override fun onUnavailable() { available.completeExceptionally(IOException("Joining the head unit's Wi-Fi was declined or failed")) }
         }
         networkCallback = callback
@@ -632,6 +651,8 @@ class CarNetwork(private val context: Context, private val log: ProtocolLog) : N
         UdpTransport(DatagramSocket(InetSocketAddress(groupAddress, bindPort)).also { network?.bindSocket(it) })
 
     override suspend fun release() {
+        androidAuto?.close()
+        androidAuto = null
         unregisterNetworkCallback()
         gatewayHost = null
         groupAddress = null

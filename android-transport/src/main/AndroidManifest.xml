@@ -13,4 +13,8 @@
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" android:maxSdkVersion="32" />
     <!-- Newer versions need it only for the weather, if the user wants that. -->
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <!-- For the log: whether Android Auto is connected, which may compete for the car's Wi-Fi. -->
+    <queries>
+        <provider android:authorities="androidx.car.app.connection" />
+    </queries>
 </manifest>

@@ -59,7 +59,7 @@ The phone publishes three RFCOMM service records and keeps them published for as
 | Wireless iAP v2 | `02030302-1d19-415f-86f2-22a2106a0a77` | Phone |
 | iAP2 accessory | `00000000-deca-fade-deca-deafdecacaff` | Car |
 
-Either side may open the connection. The app waits 2.5 seconds for the car and then dials the car's accessory service, unless **Wait for car to connect** is on. A paired device counts as a head unit if it publishes the accessory UUID.
+Either side may open the connection. The app waits 2.5 seconds for the car and then dials the car's accessory service, unless **Wait for car to connect** is on. A BYD Sealion 7 and a Geely Cityray take the call and hang up at once without sending anything; the BYD only worked when it connected by itself, and the Geely after removing the pairing on both sides and pairing again from the car. After three such calls the app calls only once a minute and keeps listening. Status: **Unit-tested**. A paired device counts as a head unit if it publishes the accessory UUID.
 
 ### Link layer
 
@@ -130,7 +130,7 @@ The app never sends the two refusals, `0x1D03` and `0xAA04`.
 
 The whole exchange up to step 6 has 30 seconds.
 
-**Cars that list `0x4301` but not `0x5703`.** What a car lists is not all it does. A BYD Sealion 7 answers `0x5702` with `0x5703` although it lists neither (seen six times out of six), and never sent `0x4301`. An XPeng G6 with the same kind of list does not answer `0x5702`. Such cars get `0x5702` once, `0x4E0D` and `0x4300` in a row, and whichever of `0x5703` and a `0x4301` with Wi-Fi details comes first is used. That `0x4300` makes an XPeng send `0x4301` is **Assumed**.
+**Cars that list `0x4301` but not `0x5703`.** What a car lists is not all it does. A BYD Sealion 7 answers `0x5702` with `0x5703` although it lists neither (seen six times out of six). It sends `0x4301` in some connections, but not in all. An XPeng G6 with the same kind of list does not answer `0x5702`. Such cars get `0x5702` once, `0x4E0D` and `0x4300` in a row, and whichever of `0x5703` and a `0x4301` with Wi-Fi details comes first is used. That `0x4300` makes an XPeng send `0x4301` is **Assumed**.
 
 **Here the car authenticates itself, not the phone.** That is why no Apple certificate or chip is needed in the phone. The app asks for the certificate because cars expect it, but it does not check it, so this step proves nothing about the car.
 
@@ -199,7 +199,7 @@ It is sent twice: before pairing, when the answer cannot be trusted and serves o
 
 Some receivers answer the first `/info` with 455 (seen with AirPlay 320.17.6 and 450.14.1). On 401, 403, 455 or 470 the app pairs without it and stores the pairing under the car's Bluetooth address, or its network address without Bluetooth. If pairing gets 455 too, it tries again for up to 25 seconds. Status: pairing first is confirmed with an Ottocast CPA-300 adapter (AirPlay 320.17.6), which paired and encrypted without `/info`.
 
-That adapter answers 455 to the encrypted `/info` too. The app then goes on to the session SETUP and asks again afterwards, as it does for a Mini. It then answers in full, and the picture is shown: **confirmed** with that adapter. About 11 to 12 seconds after `RECORD` it goes silent and its Wi-Fi is gone; the cause is not known yet.
+That adapter answers 455 to the encrypted `/info` too. The app then goes on to the session SETUP and asks again afterwards, as it does for a Mini. It then answers in full, sets up the screen stream and takes the video, for up to 84 seconds so far: **confirmed** with that adapter. But its screen stays black, and it takes the screen back and asks for CarPlay every three seconds. The cause is not known yet.
 
 Some cars leave out `displays` (**Car-specific**). The app then asks again with a `qualifier` list naming the keys it wants, then with the headers of an older AirPlay client, and again after the session SETUP. If the display is still missing it assumes 800×480 at 60 fps.
 
@@ -297,7 +297,7 @@ Requests use a random session path such as `/1234567`. Status: **Tested**.
 
 1. **Clock.** The phone opens a UDP port and answers clock requests on it, see below.
 2. **`SETUP` session.** The body describes the phone: `deviceID`, `macAddress`, `name`, `model`, `osName`, `osVersion`, `sourceVersion` (`980.67.2`), `sessionUUID`, `timingPort` and `features` (`viewAreas`). The answer holds `eventPort` and sometimes `keepAlivePort`.
-3. **Event connection.** The phone connects to `eventPort`. The car sends its commands here, and each is answered with an empty `200 OK`.
+3. **Event connection.** The phone connects to `eventPort`. The car sends its commands here, and each is answered with an empty `200 OK`, except `changeModes`, see [section 11](#11-commands-and-ownership).
 4. **`RECORD`**, without a body.
 5. **`SETUP` screen**, with one stream: `type` 110, `streamConnectionID` and the display's `uuid`. The answer holds the stream's `dataPort`.
 6. **Video connection.** The phone connects to `dataPort` over TCP.
@@ -438,14 +438,20 @@ Commands are `POST /command` with a plist `{type, params}`. The phone sends them
 
 ### Ownership
 
-Screen and sound each belong to the phone or the car at any moment. The car asks with `changeModes`, the phone answers with `modesChanged`.
+Screen and sound each belong to the phone or the car at any moment. The car asks with `changeModes`. The phone answers that request with `status` 0 and, in `params`, who owns what now, and then sends `modesChanged` with the same content. Every other command from the car gets an empty answer. The app answered `changeModes` with nothing until beta.14, which a Mini accepts; the answer with content comes from [another open-source sender](https://github.com/wangxso/mcarplay/pull/234). Status: **Unit-tested**.
+
+On `requestUI` the app also sends the video configuration and a keyframe again, in case the car closed its decoder. That did not help the Ottocast CPA-300, whose screen stayed black.
+
+An iPhone is [said](https://github.com/wangxso/mcarplay/pull/234) to go further: when the car takes the screen, it closes the video connection and sends `TEARDOWN` for stream type 110 only, and sets up a new stream with a new `streamConnectionID` once it has the screen again. The app does the same, but only for that adapter (`manufacturer` Samuncle, `model` Angle). The adapter accepts each new stream, but still took the screen back within a second. A BYD Sealion 7 (`model` MTCA05) gets the same treatment: after it had taken or borrowed the screen, its owner tapped CarPlay in vain and had to reconnect. Status there: **Unit-tested**.
+
+If `requestUI` without `url` comes while the phone already has the screen, the car evidently does not show it. The app then sends `modesChanged` twice, giving the screen away and taking it back, and on a second request within a minute starts the video on a new stream. Status: **Unit-tested**.
 
 | Field | Values |
 |---|---|
 | `resourceID` | 1 screen, 2 main audio |
 | `entity`, `permanentEntity` | 1 phone, 2 car. Who has it now, and who gets it back after a loan |
 | `transferType` | 1 take, 2 give back, 3 borrow, 4 return |
-| `appStateID` | 1 speech, 2 phone call, 3 turn-by-turn navigation (not sent) |
+| `appStateID` | 1 speech, 2 phone call, 3 turn-by-turn navigation (always "nobody"). Its `entity` is 0 for nobody, 1 for the phone. Until beta.14 the app wrongly said 2, the car, for a call and speech that were not going on |
 | `speechMode` | -1 none, 1 speaking, 2 listening |
 
 If the car takes or borrows the sound, for example for its radio, the app closes the media stream until the car returns it.
@@ -553,7 +559,7 @@ If you try the app in one of these cars, a log from **Settings → Diagnostics �
 - **Turn-by-turn state**, which cars can show in their instruments.
 - **IPv6** addresses from `0x4301` or mDNS are skipped.
 - Whether real cars need timing packets on the audio `controlPort`, and which RTP payload type and SSRC they expect.
-- Whether cars expect `changeModes` to be answered in the event reply instead of with `modesChanged`.
+- Whether any car needs the screen stream to be set up anew after it took the screen. Other projects report that for a VW Passat and a Mercedes.
 
 ## 17. Where to find it in the code
 

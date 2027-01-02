@@ -71,6 +71,19 @@ class CarMessagesTest {
     }
 
     @Test
+    fun readsMessagesOfAppsThatNameNeitherTheSenderNorTheUser() {
+        val nobody = Person.Builder().build()
+        val n = notification(Triple("hi", now, nobody), group = "Family")
+        n.extras.putBundle(NotificationCompat.EXTRA_MESSAGING_STYLE_USER, nobody.toBundle())
+        n.extras.remove(NotificationCompat.EXTRA_SELF_DISPLAY_NAME)
+        n.extras.remove(Notification.EXTRA_MESSAGING_PERSON)
+        assertNull(NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(n)!!.user.name)
+        val message = read(n)!!
+        assertEquals("Family", message.sender)
+        assertEquals(listOf("hi"), message.texts)
+    }
+
+    @Test
     fun repliesThroughTheAppsOwnAction() {
         val intent = PendingIntent.getBroadcast(context, 0, Intent("reply"), PendingIntent.FLAG_MUTABLE)
         val message = read(notification(Triple("hi", now, anna), reply = intent))!!

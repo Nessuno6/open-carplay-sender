@@ -14,6 +14,22 @@ import org.junit.Test
 
 class MainAudioChannelTest {
     @Test
+    fun aCallAndTheAssistantNeverSpeakAtOnce() = runBlocking {
+        val channel = MainAudioChannel()
+        val calling = CompletableDeferred<Unit>()
+        val call = async { channel.speak { calling.await() } }
+        yield()
+        var spoke = false
+        assertFalse(channel.speak { spoke = true })
+        assertFalse(spoke)
+        calling.complete(Unit)
+        assertTrue(call.await())
+        runCatching { channel.speak { error("broke off") } }
+        assertTrue("free again", channel.speak { spoke = true })
+        assertTrue(spoke)
+    }
+
+    @Test
     fun `speech waits until the music is closed, and music stays out while it lasts`() = runBlocking {
         val channel = MainAudioChannel()
         assertEquals("stream", channel.openMusic { "stream" })

@@ -97,7 +97,15 @@ Gemini and Bixby for now. Only assistants that start listening right away withou
 
 ### My car shows up (or pairs over Bluetooth), but it will not connect. What should I do?
 
-Pair and connect the phone to the car over normal Bluetooth first (as for calls and music), turn Wi-Fi on and make sure Shizuku is running, then tap the car under **Cars** (or **Pair a new car** if it is not listed). If it still fails or asks to restart, open **Settings → Diagnostics → Report a problem** to share a cleaned log on GitHub; see [Reporting a problem](#reporting-a-problem).
+Pair and connect the phone to the car over normal Bluetooth first (as for calls and music), turn Wi-Fi on and make sure Shizuku is running, then tap the car under **Cars** (or **Pair a new car** if it is not listed). If it keeps connecting without getting anywhere, pair again from the start. This fixed it in a Geely Cityray:
+
+1. Remove the car from the phone's Bluetooth settings, and remove the phone from the car.
+2. In the app's settings, turn on **Wait for car to connect**.
+3. Under **Cars**, tap **Pair a new car**.
+4. In the car, add a new phone from the CarPlay or phone connection menu, and choose CarPlay if it asks.
+5. Wait about two minutes.
+
+If it still fails or asks to restart, open **Settings → Diagnostics → Report a problem** to share a cleaned log on GitHub; see [Reporting a problem](#reporting-a-problem).
 
 ## Known problems and to-do
 
@@ -141,7 +149,7 @@ These are limits we chose, not missing features. Please do not ask for them or s
 
 In the app, open **Settings → Diagnostics → Report a problem**. It saves a log file to Downloads and opens a GitHub issue with your app and phone details filled in; attach the file there. Without a GitHub account, use **Share logs** instead.
 
-- Shared logs are cleaned first: network, car and device names, hardware addresses and IDs become placeholders such as `<MAC-1>`. Issues are public, so please still look through the file.
+- Shared logs are cleaned first: network, car and device names, hardware addresses, IDs and the apps you used become placeholders such as `<MAC-1>`. Issues are public, so please still look through the file.
 - **Save logs** is on by default. Turn it off to keep new session and crash logs from being written to the phone. Logs saved earlier stay until you choose **Clear saved logs**.
 
 ## Building

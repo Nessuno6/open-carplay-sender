@@ -113,6 +113,12 @@ fun GuideScreen(
         CardGroup {
             ListRow("Check that the car has wireless CarPlay", summary = "CarPlay that only works with a USB cable is not supported.")
             ListRow("Your car is not in the list", summary = "In Cars, tap Pair a new car, then add this phone from the car's CarPlay menu.")
+            ListRow(
+                "It keeps connecting, or the car hangs up",
+                summary = "Pair again from the start. Remove the car in the phone's Bluetooth settings, and remove the phone in the car. " +
+                    "Turn on Wait for car to connect in Settings. In Cars, tap Pair a new car. Then add a new phone from the car's " +
+                    "CarPlay or phone menu, choose CarPlay if it asks, and wait about two minutes."
+            )
             ListRow("Still stuck?", summary = "Settings, Diagnostics, Report a problem sends a log that helps to find the cause.", showDivider = false)
         }
     }

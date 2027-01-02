@@ -9,6 +9,7 @@ import dev.carplaysender.protocol.api.ByteStreamTransport
 import dev.carplaysender.protocol.iap2.Iap2Constants
 import dev.carplaysender.protocol.net.Arrivals
 import dev.carplaysender.protocol.net.BlockingStreamTransport
+import dev.carplaysender.protocol.net.DialPatience
 import dev.carplaysender.protocol.net.blockingIo
 import dev.carplaysender.protocol.session.ProtocolLog
 import kotlinx.coroutines.CompletableDeferred
@@ -21,6 +22,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.IOException
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Keeps the Wireless iAP + CarPlay + Wireless iAP v2 Bluetooth SDP server sockets open across
@@ -43,6 +45,7 @@ class BluetoothServiceHost(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val servers = mutableListOf<Pair<String, BluetoothServerSocket>>()
     private val arrivals = Arrivals<BluetoothSocket>()
+    private val patience = DialPatience()
     @Volatile private var closed = false
 
     init {
@@ -94,15 +97,22 @@ class BluetoothServiceHost(
         if (advertised.isNotEmpty()) {
             log.info("BT", "Head unit services: $advertised")
         }
+        val wasPatient = patience.isPatient
+        val dialDelayMs = patience.nextDelayMs()
+        if (patience.isPatient && !wasPatient) {
+            log.info("BT", "The car keeps hanging up without a word; calling it only every ${dialDelayMs / 1_000} s from now on, so that it can connect by itself")
+        }
         val connected = CompletableDeferred<BluetoothSocket>()
+        val arrived = AtomicReference<BluetoothSocket?>() // the one that the car opened, if any
         val attempts = launch {
             launch {
                 val (_, socket) = arrivals.take(device.address) { log.info("BT", "Ignored a connection from $it") }
+                arrived.set(socket)
                 if (!connected.complete(socket)) runCatching { socket.close() }
             }
             if (!listenOnly && BluetoothBootstrapLink.publishesAccessoryService(device)) {
                 launch {
-                    delay(DIAL_DELAY_MS)
+                    delay(dialDelayMs)
                     dial(device, connected)
                 }
             }
@@ -110,7 +120,7 @@ class BluetoothServiceHost(
         val socket = connected.await()
         attempts.cancel()
         log.info("BT", "Connected to the head unit")
-        BlockingStreamTransport(socket.inputStream, socket.outputStream, socket::close)
+        patience.watch(BlockingStreamTransport(socket.inputStream, socket.outputStream, socket::close), dialled = socket !== arrived.get())
     }
 
     /** Suspends until the device with [address] has connected again; [awaitDevice] then returns that connection. */
@@ -169,7 +179,6 @@ class BluetoothServiceHost(
             "CarPlay" to Iap2Constants.UUID_CARPLAY_DEVICE,
             "Wireless iAP v2" to Iap2Constants.UUID_IAP2_V2_DEVICE,
         )
-        private const val DIAL_DELAY_MS = 2_500L
     }
 }
 

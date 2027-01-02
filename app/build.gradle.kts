@@ -12,8 +12,8 @@ android {
         applicationId = "dev.carplaysender.app"
         minSdk = 31
         targetSdk = 35
-        versionCode = 40
-        versionName = "0.3.0-beta.14"
+        versionCode = 41
+        versionName = "0.3.0-beta.15"
         buildConfigField("String", "GITHUB_REPO", "\"Nessuno6/drivebeam\"")
         buildConfigField("Boolean", "IS_BETA", "true")
     }

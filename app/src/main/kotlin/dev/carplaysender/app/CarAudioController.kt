@@ -15,6 +15,7 @@ import dev.carplaysender.protocol.session.AudioStreamChoice
 import dev.carplaysender.protocol.session.AudioStreamRequest
 import dev.carplaysender.protocol.session.CarPlayAudio
 import dev.carplaysender.protocol.session.ModeChangeRequest
+import dev.carplaysender.protocol.session.Modes
 import dev.carplaysender.protocol.session.SessionControl
 import dev.carplaysender.shizuku.ICarDisplayService
 import dev.carplaysender.transport.AudioFrameDecoder
@@ -127,72 +128,103 @@ class CarAudioController(
         val ready = CompletableDeferred<Unit>()
         voiceMutex.withLock {
             activeVoiceJob.getAndSet(null)?.cancelAndJoin()
-            val job = scope.launch { runAssistantSession(currentService, ready) }
+            val job = scope.launch {
+                if (!mainChannel.speak { runAssistantSession(currentService, ready) }) {
+                    log("A call has the car's sound and microphone, so the assistant uses the phone's")
+                    ready.complete(Unit)
+                }
+            }
             activeVoiceJob.set(job)
         }
         withTimeoutOrNull(ASSISTANT_READY_MS) { ready.await() }
     }
 
     /** The user went back from the car's own screen to CarPlay. */
-    fun onScreenWanted() {
-        if (screenEntity == CarPlayAudio.ENTITY_CONTROLLER) return
+    fun onScreenWanted(openedApp: Boolean = false) {
+        if (screenEntity == CarPlayAudio.ENTITY_CONTROLLER) {
+            if (!openedApp) showScreenAgain() // a button for a certain app also works while CarPlay shows
+            return
+        }
         onChangeModes(ModeChangeRequest(listOf(ResourceTransfer(CarPlayAudio.RESOURCE_SCREEN, CarPlayAudio.TRANSFER_UNTAKE, 0))))
     }
 
-    fun onChangeModes(request: ModeChangeRequest) {
-        val screenTransfer = request.resources.firstOrNull { it.resourceId == CarPlayAudio.RESOURCE_SCREEN }
-        val audioTransfer = request.resources.firstOrNull { it.resourceId == CarPlayAudio.RESOURCE_AUDIO }
-        if (screenTransfer == null && audioTransfer == null) return
-        scope.launch {
-            if (screenTransfer != null) {
-                when (screenTransfer.transferType) {
-                    CarPlayAudio.TRANSFER_TAKE -> {
-                        screenEntity = CarPlayAudio.ENTITY_ACCESSORY
-                        screenPermanentEntity = CarPlayAudio.ENTITY_ACCESSORY
-                        log("Car took screen ownership")
-                    }
-                    CarPlayAudio.TRANSFER_BORROW -> {
-                        screenEntity = CarPlayAudio.ENTITY_ACCESSORY
-                        log("Car borrowed screen ownership")
-                    }
-                    CarPlayAudio.TRANSFER_UNTAKE, CarPlayAudio.TRANSFER_UNBORROW -> {
-                        screenEntity = CarPlayAudio.ENTITY_CONTROLLER
-                        screenPermanentEntity = CarPlayAudio.ENTITY_CONTROLLER
-                        log("Car returned screen ownership")
+    private val screenReturn = ScreenReturn()
+
+    private fun showScreenAgain() {
+        when (screenReturn.onWanted()) {
+            ScreenReturn.Answer.NOTHING -> Unit
+            ScreenReturn.Answer.TELL_AGAIN -> {
+                log("CarPlay was asked for although it has the screen; telling the car again")
+                scope.launch {
+                    // Given away and taken back, because a car may ignore what it believes to know already.
+                    for (owner in listOf(CarPlayAudio.ENTITY_ACCESSORY, CarPlayAudio.ENTITY_CONTROLLER)) {
+                        // The car may have taken it meanwhile.
+                        if (screenEntity == CarPlayAudio.ENTITY_CONTROLLER) runCatching { control.sendModesChanged(audioEntity, audioPermanentEntity, owner, owner) }
                     }
                 }
             }
-            if (audioTransfer != null) {
-                when (audioTransfer.transferType) {
-                    CarPlayAudio.TRANSFER_TAKE -> {
-                        mediaSuppressed.set(true)
-                        audioEntity = CarPlayAudio.ENTITY_ACCESSORY
-                        audioPermanentEntity = CarPlayAudio.ENTITY_ACCESSORY
-                        log("Car took audio ownership; suspending media stream")
-                    }
-                    CarPlayAudio.TRANSFER_BORROW -> {
-                        mediaSuppressed.set(true)
-                        audioEntity = CarPlayAudio.ENTITY_ACCESSORY
-                        log("Car borrowed audio ownership; suspending media stream")
-                    }
-                    CarPlayAudio.TRANSFER_UNTAKE, CarPlayAudio.TRANSFER_UNBORROW -> {
-                        mediaSuppressed.set(false)
-                        audioEntity = CarPlayAudio.ENTITY_CONTROLLER
-                        audioPermanentEntity = CarPlayAudio.ENTITY_CONTROLLER
-                        log("Car returned audio ownership")
-                    }
-                }
-            }
-            runCatching {
-                control.sendModesChanged(
-                    audioEntity = audioEntity,
-                    audioPermanentEntity = audioPermanentEntity,
-                    screenEntity = screenEntity,
-                    screenPermanentEntity = screenPermanentEntity
-                )
+            ScreenReturn.Answer.NEW_STREAM -> {
+                log("CarPlay was asked for again; starting the video over")
+                control.renewScreen()
             }
         }
     }
+
+    /** Returns who owns what now, which is the answer to the car; `modesChanged` follows. */
+    fun onChangeModes(request: ModeChangeRequest): Modes {
+        val screenTransfer = request.resources.firstOrNull { it.resourceId == CarPlayAudio.RESOURCE_SCREEN }
+        val audioTransfer = request.resources.firstOrNull { it.resourceId == CarPlayAudio.RESOURCE_AUDIO }
+        if (screenTransfer == null && audioTransfer == null) return modes()
+        if (screenTransfer != null) {
+            when (screenTransfer.transferType) {
+                CarPlayAudio.TRANSFER_TAKE -> {
+                    screenEntity = CarPlayAudio.ENTITY_ACCESSORY
+                    screenPermanentEntity = CarPlayAudio.ENTITY_ACCESSORY
+                    log("Car took screen ownership")
+                }
+                CarPlayAudio.TRANSFER_BORROW -> {
+                    screenEntity = CarPlayAudio.ENTITY_ACCESSORY
+                    log("Car borrowed screen ownership")
+                }
+                CarPlayAudio.TRANSFER_UNTAKE, CarPlayAudio.TRANSFER_UNBORROW -> {
+                    screenEntity = CarPlayAudio.ENTITY_CONTROLLER
+                    screenPermanentEntity = CarPlayAudio.ENTITY_CONTROLLER
+                    screenReturn.onReturned()
+                    log("Car returned screen ownership")
+                }
+            }
+        }
+        if (audioTransfer != null) {
+            when (audioTransfer.transferType) {
+                CarPlayAudio.TRANSFER_TAKE -> {
+                    mediaSuppressed.set(true)
+                    audioEntity = CarPlayAudio.ENTITY_ACCESSORY
+                    audioPermanentEntity = CarPlayAudio.ENTITY_ACCESSORY
+                    log("Car took audio ownership; suspending media stream")
+                }
+                CarPlayAudio.TRANSFER_BORROW -> {
+                    mediaSuppressed.set(true)
+                    audioEntity = CarPlayAudio.ENTITY_ACCESSORY
+                    log("Car borrowed audio ownership; suspending media stream")
+                }
+                CarPlayAudio.TRANSFER_UNTAKE, CarPlayAudio.TRANSFER_UNBORROW -> {
+                    mediaSuppressed.set(false)
+                    audioEntity = CarPlayAudio.ENTITY_CONTROLLER
+                    audioPermanentEntity = CarPlayAudio.ENTITY_CONTROLLER
+                    log("Car returned audio ownership")
+                }
+            }
+        }
+        val modes = modes()
+        scope.launch {
+            runCatching { control.sendModesChanged(modes.audioEntity, modes.audioPermanentEntity, modes.screenEntity, modes.screenPermanentEntity) }
+            // Read anew, because another change may have overtaken this one.
+            if (screenTransfer != null) control.setScreenVisible(screenEntity == CarPlayAudio.ENTITY_CONTROLLER)
+        }
+        return modes
+    }
+
+    private fun modes() = Modes(audioEntity, audioPermanentEntity, screenEntity, screenPermanentEntity)
 
     private suspend fun runMediaLoop(svc: ICarDisplayService, choice: AudioStreamChoice) {
         val fmt = choice.format
@@ -230,7 +262,9 @@ class CarAudioController(
                             runCatching {
                                 control.sendModesChanged(
                                     audioEntity = CarPlayAudio.ENTITY_CONTROLLER,
-                                    audioPermanentEntity = CarPlayAudio.ENTITY_CONTROLLER
+                                    audioPermanentEntity = CarPlayAudio.ENTITY_CONTROLLER,
+                                    screenEntity = screenEntity,
+                                    screenPermanentEntity = screenPermanentEntity
                                 )
                             }
                             openStreamSafely(AudioStreamRequest(choice.type, choice.audioType, fmt, audioLatencyMs = MEDIA_LATENCY_MS))
@@ -442,6 +476,8 @@ class CarAudioController(
                 control.sendModesChanged(
                     audioEntity = CarPlayAudio.ENTITY_CONTROLLER,
                     audioPermanentEntity = CarPlayAudio.ENTITY_CONTROLLER,
+                    screenEntity = screenEntity,
+                    screenPermanentEntity = screenPermanentEntity,
                     speechMode = CarPlayAudio.SPEECH_RECOGNIZING
                 )
             }
@@ -495,6 +531,8 @@ class CarAudioController(
                                     control.sendModesChanged(
                                         audioEntity = CarPlayAudio.ENTITY_CONTROLLER,
                                         audioPermanentEntity = CarPlayAudio.ENTITY_CONTROLLER,
+                                        screenEntity = screenEntity,
+                                        screenPermanentEntity = screenPermanentEntity,
                                         speechMode = CarPlayAudio.SPEECH_SPEAKING
                                     )
                                 }
@@ -539,6 +577,8 @@ class CarAudioController(
                     control.sendModesChanged(
                         audioEntity = CarPlayAudio.ENTITY_CONTROLLER,
                         audioPermanentEntity = CarPlayAudio.ENTITY_CONTROLLER,
+                        screenEntity = screenEntity,
+                        screenPermanentEntity = screenPermanentEntity,
                         speechMode = CarPlayAudio.SPEECH_NONE
                     )
                 }
@@ -575,7 +615,7 @@ class CarAudioController(
             if (audioManager.mode == AudioManager.MODE_IN_COMMUNICATION && activeVoiceChannel.get() == null) {
                 delay(CALL_MODE_SETTLE_MS)
                 if (audioManager.mode == AudioManager.MODE_IN_COMMUNICATION && activeVoiceChannel.get() == null) {
-                    runVoipCallSession(svc)
+                    mainChannel.speak { runVoipCallSession(svc) }
                 }
             }
             delay(CALL_POLL_MS)
@@ -596,6 +636,8 @@ class CarAudioController(
                 control.sendModesChanged(
                     audioEntity = CarPlayAudio.ENTITY_CONTROLLER,
                     audioPermanentEntity = CarPlayAudio.ENTITY_CONTROLLER,
+                    screenEntity = screenEntity,
+                    screenPermanentEntity = screenPermanentEntity,
                     inCall = true
                 )
             }
@@ -627,6 +669,8 @@ class CarAudioController(
                     control.sendModesChanged(
                         audioEntity = CarPlayAudio.ENTITY_CONTROLLER,
                         audioPermanentEntity = CarPlayAudio.ENTITY_CONTROLLER,
+                        screenEntity = screenEntity,
+                        screenPermanentEntity = screenPermanentEntity,
                         inCall = false
                     )
                 }
@@ -682,17 +726,15 @@ class CarAudioController(
 
     private suspend fun stopAllCapturesLocked() {
         activeVoiceJob.getAndSet(null)?.cancelAndJoin()
-        captureJobs.forEach { it.cancel() }
-        captureJobs.forEach { runCatching { it.join() } }
-        captureJobs = emptyList()
-        service?.let { svc ->
-            withContext(NonCancellable) {
-                runCatching { svc.closeAudioCapture(CHANNEL_MEDIA) }
-                runCatching { svc.closeAudioCapture(CHANNEL_PROMPTS) }
-                runCatching { svc.closeAudioCapture(CHANNEL_VOIP_DOWNLINK) }
-                runCatching { svc.closeAudioCapture(CHANNEL_ASSISTANT) }
-                runCatching { svc.closeMicInjection() }
+        withContext(NonCancellable) {
+            val svc = service
+            stopReading(captureJobs) {
+                for (channel in listOf(CHANNEL_MEDIA, CHANNEL_PROMPTS, CHANNEL_VOIP_DOWNLINK, CHANNEL_ASSISTANT)) {
+                    runCatching { svc?.closeAudioCapture(channel) }
+                }
             }
+            captureJobs = emptyList()
+            runCatching { svc?.closeMicInjection() }
         }
     }
 

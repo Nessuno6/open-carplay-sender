@@ -34,6 +34,8 @@ class AudioDownlinkStream(
 
     @Volatile var sentPackets = 0L; private set
     @Volatile var sentBytes = 0L; private set
+    /** Packets that the network did not take. */
+    @Volatile var lostPackets = 0L; private set
 
     /** Enqueues one encoded frame (raw AAC AU, raw Opus packet, or BE PCM16 chunk). */
     fun submitFrame(payload: ByteArray, samples: Int = format.samplesPerPacket) {
@@ -58,7 +60,13 @@ class AudioDownlinkStream(
                 timestamp += frame.samples
 
                 sendTimingSyncIfDue(rtpTime)
-                transport.send(host, dataPort, wire)
+                try {
+                    transport.send(host, dataPort, wire)
+                } catch (e: IOException) {
+                    // A hiccup of the Wi-Fi costs this bit of sound, not the session. The control connection notices if the car is gone.
+                    lostPackets++
+                    continue
+                }
                 sentPackets++
                 sentBytes += wire.size
             }

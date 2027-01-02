@@ -18,6 +18,7 @@ import java.nio.ByteBuffer
 class ScreenEncoder(display: DisplayConfig, private val video: VideoStream, private val onError: (Exception) -> Unit) : AutoCloseable {
     private val codec: MediaCodec = MediaCodec.createEncoderByType(MIME)
     private val thread = HandlerThread("screen-encoder").apply { start() }
+    @Volatile private var closed = false
 
     /** Picture size actually encoded: the display's, or smaller if the hardware cannot do that. */
     val size: Size
@@ -56,7 +57,14 @@ class ScreenEncoder(display: DisplayConfig, private val video: VideoStream, priv
         runCatching { codec.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) }) }
     }
 
+    /** Starts the picture over, for a car that shows CarPlay again. */
+    fun restartPicture() {
+        video.repeatConfig()
+        requestKeyFrame()
+    }
+
     override fun close() {
+        closed = true
         runCatching { codec.stop() }
         codec.release()
         surface.release()
@@ -73,16 +81,15 @@ class ScreenEncoder(display: DisplayConfig, private val video: VideoStream, priv
         }
 
         override fun onOutputBufferAvailable(codec: MediaCodec, index: Int, info: MediaCodec.BufferInfo) {
-            try {
+            handOver({ closed }, onError, release = { codec.releaseOutputBuffer(index, false) }) {
                 // Parameter sets were already taken from the output format.
                 if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0 && info.size > 0) {
                     val frame = ByteArray(info.size)
-                    codec.getOutputBuffer(index)?.apply { position(info.offset) }?.get(frame)
+                    val buffer = codec.getOutputBuffer(index) ?: throw IOException("The encoder gave no data for a frame")
+                    buffer.position(info.offset)
+                    buffer.get(frame)
                     video.submitFrame(frame, info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0)
                 }
-                codec.releaseOutputBuffer(index, false)
-            } catch (e: IllegalStateException) {
-                // close() ran on another thread
             }
         }
 
@@ -100,14 +107,10 @@ class ScreenEncoder(display: DisplayConfig, private val video: VideoStream, priv
         const val BITS_PER_PIXEL = 0.06
 
         fun supportedSize(caps: MediaCodecInfo.VideoCapabilities, display: DisplayConfig): Size {
-            var scale = 1.0
-            while (scale > 0.25) {
-                val width = (display.widthPixels * scale).toInt() / caps.widthAlignment * caps.widthAlignment
-                val height = (display.heightPixels * scale).toInt() / caps.heightAlignment * caps.heightAlignment
-                if (caps.isSizeSupported(width, height)) return Size(width, height)
-                scale -= 0.05
-            }
-            throw IOException("Unsupported display size")
+            val (width, height) = encoderSize(
+                display.widthPixels, display.heightPixels, caps.widthAlignment, caps.heightAlignment, caps::isSizeSupported
+            ) ?: throw IOException("Unsupported display size")
+            return Size(width, height)
         }
     }
 }

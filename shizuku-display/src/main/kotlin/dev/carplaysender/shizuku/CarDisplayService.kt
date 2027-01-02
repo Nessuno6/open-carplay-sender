@@ -56,8 +56,11 @@ class CarDisplayService(private val base: Context) : ICarDisplayService.Stub() {
     private val playerWatch = PlayerWatch(shell)
     private val injectInputEvent = InputManager::class.java.getMethod("injectInputEvent", InputEvent::class.java, Int::class.java)
     private val setDisplayId = InputEvent::class.java.getMethod("setDisplayId", Int::class.java)
-    private var display: VirtualDisplay? = null
-    private var overlay: CarOverlay? = null
+    // Calls arrive on several threads. Those that change the display or its windows take turns, so that none works on
+    // a display that is just closing. Only starting an assistant and looking for text fields do not, as both take long
+    // and touches would have to wait.
+    @Volatile private var display: VirtualDisplay? = null
+    @Volatile private var overlay: CarOverlay? = null
     private val assistScreenshot = AssistScreenshot()
     /** Tasks seen on the car display, so that a window the user made a pop-up on the phone is left alone. */
     private val carTasks: MutableSet<Int> = ConcurrentHashMap.newKeySet()
@@ -233,6 +236,7 @@ class CarDisplayService(private val base: Context) : ICarDisplayService.Stub() {
         if (find(displayId) != null) overlay?.glow(light)
     }
 
+    @Synchronized
     override fun arrange(displayId: Int, taskIds: IntArray, bounds: Array<Rect>): Unit = reporting("arrange") {
         checkNotNull(find(displayId)) { "The car display is gone" }
         val open = tasks(displayId).associateBy { it.taskId }
@@ -330,6 +334,7 @@ class CarDisplayService(private val base: Context) : ICarDisplayService.Stub() {
         taskManager.javaClass.getMethod("resizeTask", Int::class.java, Rect::class.java).invoke(taskManager, taskId, bounds)
     }
 
+    @Synchronized
     override fun resize(displayId: Int, taskId: Int, bounds: Rect): Boolean = reporting("resize") {
         checkNotNull(find(displayId)) { "The car display is gone" }
         val task = tasks(displayId).firstOrNull { it.taskId == taskId } ?: return@reporting false
@@ -337,6 +342,7 @@ class CarDisplayService(private val base: Context) : ICarDisplayService.Stub() {
         true
     }
 
+    @Synchronized
     override fun raiseAndResize(displayId: Int, taskId: Int, bounds: Rect): Boolean = reporting("raiseAndResize") {
         checkNotNull(find(displayId)) { "The car display is gone" }
         val task = tasks(displayId).firstOrNull { it.taskId == taskId } ?: return@reporting false
@@ -357,6 +363,7 @@ class CarDisplayService(private val base: Context) : ICarDisplayService.Stub() {
         }
     }
 
+    @Synchronized
     override fun setKeyboardOnPhone(displayId: Int, onPhone: Boolean) {
         val token = Binder.clearCallingIdentity()
         try {
@@ -366,10 +373,12 @@ class CarDisplayService(private val base: Context) : ICarDisplayService.Stub() {
         }
     }
 
+    @Synchronized
     override fun showWheel(displayId: Int, area: Rect, picture: Bitmap) {
         if (find(displayId) != null) overlay?.showWheel(area, picture)
     }
 
+    @Synchronized
     override fun hideWheel(displayId: Int) {
         if (find(displayId) != null) overlay?.hideWheel()
     }

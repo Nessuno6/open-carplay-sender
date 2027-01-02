@@ -17,4 +17,5 @@ android {
 dependencies {
     implementation(project(":core-protocol"))
     implementation(libs.kotlinx.coroutines.core)
+    testImplementation(libs.junit4)
 }

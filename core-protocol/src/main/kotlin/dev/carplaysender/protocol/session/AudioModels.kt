@@ -130,6 +130,8 @@ object CarPlayAudio {
     const val RESOURCE_SCREEN = 1
     const val RESOURCE_AUDIO = 2
 
+    /** Nobody, for an app state such as a phone call that is not going on. */
+    const val ENTITY_NONE = 0
     const val ENTITY_CONTROLLER = 1
     const val ENTITY_ACCESSORY = 2
 

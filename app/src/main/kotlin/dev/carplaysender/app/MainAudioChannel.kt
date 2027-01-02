@@ -40,6 +40,19 @@ internal class MainAudioChannel {
         taken = false
     }
 
+    private val speech = Mutex()
+
+    /** Runs [block], which speaks on the channel. False at once if other speech has it, such as a call. */
+    suspend fun speak(block: suspend () -> Unit): Boolean {
+        if (!speech.tryLock()) return false
+        try {
+            block()
+        } finally {
+            speech.unlock()
+        }
+        return true
+    }
+
     private companion object {
         const val CLOSE_MS = 1_500L
     }

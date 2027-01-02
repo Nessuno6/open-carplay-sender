@@ -70,7 +70,9 @@ object CarMessages {
         val isGroup = style.isGroupConversation
         if (isGroup && !groups) return null
         // The user's own messages, such as a reply that was just sent, have no person or the user's.
-        fun isOwn(person: Person?) = person == null || (person.key != null && person.key == style.user.key) || person.name == style.user.name
+        // Two missing names are no match: some apps name neither.
+        fun isOwn(person: Person?) = person == null || (person.key != null && person.key == style.user.key) ||
+            (person.name != null && person.name == style.user.name)
         val fresh = style.messages.filter { !isOwn(it.person) && it.timestamp > seenUntil && now - it.timestamp < FRESH_MS && !it.text.isNullOrBlank() }
         val newest = fresh.lastOrNull() ?: return null
         if (isOwn(style.messages.last().person)) return null

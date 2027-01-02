@@ -48,6 +48,8 @@ class MockReceiver(private val setupCode: String = "3939") : AutoCloseable {
     val tornDownStreams = LinkedBlockingQueue<Long>()
     val timingReplies = LinkedBlockingQueue<ByteArray>()
     val acks = LinkedBlockingQueue<String>()
+    /** Bodies of the phone's answers to commands. */
+    val answers = LinkedBlockingQueue<ByteArray>()
     @Volatile var failure: Throwable? = null
     /** Optional microphone payloads sent back as soon as a mic-enabled type-100 stream is set up. */
     var micPayloads: List<ByteArray> = emptyList()
@@ -64,6 +66,8 @@ class MockReceiver(private val setupCode: String = "3939") : AutoCloseable {
 
     /** What /info says about it; null leaves it out. */
     @Volatile var nightMode: Boolean? = null
+    /** Describes itself as the adapter that needs the video to stop while it shows its own screen. */
+    @Volatile var ottocast: Boolean = false
     @Volatile var oemIcon: ByteArray? = null
     /** When true, omits displays/hid/audio from unauthenticated GET /info (matches BMW/Mini EntryEVO). */
     @Volatile var omitDisplaysBeforeAuth: Boolean = false
@@ -229,6 +233,7 @@ class MockReceiver(private val setupCode: String = "3939") : AutoCloseable {
                 PDict(mapOf("type" to PInt(102), "audioType" to PString("media"), "audioOutputFormats" to PInt(0x800000)))
             ))
         }
+        if (ottocast) { base["manufacturer"] = PString("Samuncle"); base["model"] = PString("Angle") }
         nightMode?.let { base["nightMode"] = PlistValue.PBool(it) }
         oemIcon?.let { base["oemIcon"] = PlistValue.PData(it); base["oemIconLabel"] = PString("MINI") }
         return PDict(base)
@@ -326,11 +331,17 @@ class MockReceiver(private val setupCode: String = "3939") : AutoCloseable {
         if (acceptIap2OverCommand) {
             background { iap2OverCommand() }
         }
+        var plain = ByteArray(0)
         val buffer = ByteArray(4096)
         while (true) {
             val n = socket.getInputStream().read(buffer)
             if (n < 0) return
-            acks.add(eventCipher.feed(buffer.copyOf(n)).decodeToString())
+            plain += eventCipher.feed(buffer.copyOf(n)).also { if (it.isNotEmpty()) acks.add(it.decodeToString()) }
+            while (true) {
+                val (response, used) = RtspParser.parseResponse(plain) ?: break
+                plain = plain.copyOfRange(used, plain.size)
+                answers.add(response.body)
+            }
         }
     }
 

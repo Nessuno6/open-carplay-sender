@@ -25,6 +25,7 @@ Full text: [Apache-2.0.txt](Apache-2.0.txt)
 | [oneui-icons](https://github.com/thatjoshguy67/oneui-icons), converted to Android vector drawables: the files in `ui-dashboard/src/main/res/drawable` that name it | Copyright (c) 2026 OneUI Icons |
 | [Shizuku API](https://github.com/RikkaApps/Shizuku-API) | Copyright (c) 2021 RikkaW |
 | [Bouncy Castle](https://www.bouncycastle.org) | Copyright (c) 2000-2026 The Legion of the Bouncy Castle Inc. (https://www.bouncycastle.org) |
+| Choosing the picture size, handling encoder errors and removing chassis numbers from logs, adapted from [djulemidas' fork](https://github.com/djulemidas/open-carplay-sender) | Copyright (c) 2026-2027 Nessuno6, changes by djulemidas |
 
 Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
 

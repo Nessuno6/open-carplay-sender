@@ -1,8 +1,10 @@
 package dev.carplaysender.protocol.session
 
+import dev.carplaysender.protocol.net.OpenConnections
 import dev.carplaysender.protocol.iap2.TrackInfo
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
 import dev.carplaysender.protocol.api.AuthMethod
 import dev.carplaysender.protocol.api.ByteStreamTransport
 import dev.carplaysender.protocol.api.DisplayConfig
@@ -76,6 +78,15 @@ interface SessionControl {
 
     /** Asks the car to show its own screen. CarPlay and its sound go on. */
     suspend fun showCarScreen()
+
+    /**
+     * Says whether CarPlay has the screen now, once the car knows. Stops the video while it has not, and starts it
+     * on a new stream when it has it again, for receivers with [ReceiverInfo.stopsHiddenVideo].
+     */
+    fun setScreenVisible(visible: Boolean) {}
+
+    /** Starts the video on a new stream, for a car that should show CarPlay but does not. */
+    fun renewScreen() {}
 }
 
 /** Supplies the picture and consumes the input of a running session. */
@@ -89,11 +100,24 @@ interface SessionDelegate {
     fun onNightMode(night: Boolean)
     /** Car assistant button (requestSiri); action 1 = touched, 2 = held, so start listening, 3 = released. */
     fun onSiriRequest(action: Int) {}
-    /** Car requested screen or audio ownership transfer (changeModes). */
-    fun onChangeModes(request: ModeChangeRequest) {}
+    /**
+     * Car requested screen or audio ownership transfer (changeModes). Must not block, because the car waits
+     * for the answer: who owns what now, or null to answer with nothing.
+     */
+    fun onChangeModes(request: ModeChangeRequest): Modes? = null
     /** Car requested opening a specific app URL (requestUI, e.g. maps:, nowplaying:). */
     fun onRequestUi(url: String) {}
 }
+
+/** Who owns the car's screen and main sound, now and after a loan, and what the phone is doing. */
+data class Modes(
+    val audioEntity: Int,
+    val audioPermanentEntity: Int,
+    val screenEntity: Int,
+    val screenPermanentEntity: Int,
+    val speechMode: Int = CarPlayAudio.SPEECH_NONE,
+    val inCall: Boolean = false
+)
 
 /** How this sender describes itself to head units. */
 data class SenderDescription(val name: String, val deviceId: String, val osVersion: String)
@@ -387,7 +411,7 @@ class CarPlaySession(
         val clock = MediaClock()
         val sessionPath = "/${random.nextInt(Int.MAX_VALUE)}"
         val udp = network.openUdp()
-        val transports = mutableListOf<AutoCloseable>(udp, control)
+        val transports = OpenConnections(udp, control)
         suspend fun connect(port: Int) = network.openTcp(host, port).also(transports::add)
         try {
             coroutineScope {
@@ -494,17 +518,63 @@ class CarPlaySession(
                     rtsp.request("RECORD", sessionPath)
 
                     onStage(SessionStage.RtspSetup("SETUP screen"))
-                    val connectionId = random.nextLong() ushr 1
-                    val streams = rtsp.request("SETUP", sessionPath, screenStream(connectionId, info.mainDisplay.uuid)).bodyAsPlist() as? PlistValue.PDict
-                    log.info("SETUP", "Screen: ${ReceiverInfo.summarize(streams)}")
-                    val screen = streams?.array("streams").orEmpty().filterIsInstance<PlistValue.PDict>()
-                        .firstOrNull { it.int("type") == ReceiverInfo.STREAM_MAIN_SCREEN }
-                    val video = VideoStream(
-                        connect(port(screen, "dataPort")), SessionKeys.mediaOutput(secret, connectionId), clock, delegate::onKeyFrameRequested
-                    )
-                    untilClosed("Screen") { video.run() }
+                    suspend fun openScreen(): Pair<ByteStreamTransport, ByteArray> {
+                        val connectionId = random.nextLong() ushr 1
+                        val streams = rtsp.request("SETUP", sessionPath, screenStream(connectionId, info.mainDisplay.uuid)).bodyAsPlist() as? PlistValue.PDict
+                        log.info("SETUP", "Screen: ${ReceiverInfo.summarize(streams)}")
+                        val screen = streams?.array("streams").orEmpty().filterIsInstance<PlistValue.PDict>()
+                            .firstOrNull { it.int("type") == ReceiverInfo.STREAM_MAIN_SCREEN }
+                        return connect(port(screen, "dataPort")) to SessionKeys.mediaOutput(secret, connectionId)
+                    }
+                    val (screenTransport, screenKey) = openScreen()
+                    val video = VideoStream(screenTransport, screenKey, clock, delegate::onKeyFrameRequested)
+                    fun sendVideo() = launch {
+                        val reason = try {
+                            if (video.run()) return@launch // stopped on purpose
+                            "closed"
+                        } catch (e: IOException) {
+                            e.message
+                        }
+                        ended.complete("Screen connection: $reason")
+                    }
+                    sendVideo()
                     delegate.onVideoReady(info.mainDisplay, video)
-                    val audioControl = AudioSessionControl(this, host, sessionPath, rtsp, info, secret, clock)
+                    val screenWish = MutableStateFlow(ScreenWish())
+                    launch {
+                        var running = true
+                        var renewals = 0
+                        // Only the latest wish counts, because the car may change its mind within milliseconds.
+                        screenWish.collect { wish ->
+                            val renew = wish.renewals != renewals
+                            renewals = wish.renewals
+                            if (wish.visible == running && !(renew && running)) return@collect
+                            try {
+                                // A request that is cut off would close the connection TEARDOWN still needs.
+                                withContext(NonCancellable) {
+                                    if (running) {
+                                        video.stop()
+                                        running = false
+                                        try {
+                                            rtsp.request("TEARDOWN", sessionPath, screenTeardown(info.mainDisplay.uuid))
+                                        } catch (e: RtspStatusException) {
+                                            log.info("VIDEO", "The car refused to end the video: ${e.message}")
+                                        }
+                                        log.info("VIDEO", if (wish.visible) "Stopped, to start over" else "Stopped, because the car shows its own screen")
+                                    }
+                                    if (wish.visible) {
+                                        val (transport, key) = openScreen()
+                                        video.restart(transport, key)
+                                        running = true
+                                        log.info("VIDEO", "Started on a new stream, because CarPlay has the screen")
+                                    }
+                                }
+                                if (running) sendVideo()
+                            } catch (e: IOException) {
+                                ended.completeExceptionally(IOException("The video could not ${if (wish.visible) "start again" else "stop"}: ${e.message}", e))
+                            }
+                        }
+                    }
+                    val audioControl = AudioSessionControl(this, host, sessionPath, rtsp, info, secret, clock, screenWish)
                     try {
                         try {
                             audioControl.sendModesChanged(
@@ -540,11 +610,11 @@ class CarPlaySession(
                     }
                     this@coroutineScope.coroutineContext.cancelChildren()
                     // Also unblocks a feedback request that is still waiting for its answer.
-                    transports.forEach { runCatching { it.close() } }
+                    transports.close()
                 }
             }
         } finally {
-            transports.forEach { runCatching { it.close() } }
+            transports.close()
         }
     }
 
@@ -600,16 +670,13 @@ class CarPlaySession(
     }
 
     private fun formatModes(modes: PlistValue.PDict): String {
-        val res = modes.array("resources").orEmpty().filterIsInstance<PlistValue.PDict>().joinToString(",") { r ->
-            "r${r.int("resourceID")}=e${r.int("entity")}/p${r.int("permanentEntity")}"
-        }
-        val apps = modes.array("appStates").orEmpty().filterIsInstance<PlistValue.PDict>().joinToString(",") { a ->
-            "a${a.int("appStateID")}=e${a.int("entity")}"
-        }
-        return "resources=[$res] appStates=[$apps]"
+        fun list(key: String) = modes.array(key).orEmpty().filterIsInstance<PlistValue.PDict>()
+            .joinToString(", ", "$key=[", "]") { "{${ReceiverInfo.summarize(it)}}" }
+        return "${list("resources")} ${list("appStates")}"
     }
 
-    private fun handleCommand(info: ReceiverInfo, type: String, body: PlistValue.PDict, iap2Commands: Iap2CommandTransport) {
+    /** Returns the body of the answer, if the car gets one. */
+    private fun handleCommand(info: ReceiverInfo, type: String, body: PlistValue.PDict, iap2Commands: Iap2CommandTransport): PlistValue.PDict? {
         when (type) {
             "iAPSendMessage" -> {
                 val data = body.dict("params")?.data("data") ?: body.data("data")
@@ -620,7 +687,7 @@ class CarPlaySession(
                 }
             }
             "hidSendReport" -> {
-                val report = body.data("hidReport") ?: return
+                val report = body.data("hidReport") ?: return null
                 info.decodeHid(body.string("uuid").orEmpty(), report).forEach(delegate::onHidEvent)
             }
             "forceKeyFrame" -> {
@@ -628,12 +695,12 @@ class CarPlaySession(
                 delegate.onKeyFrameRequested()
             }
             "setNightMode" -> {
-                val night = body.dict("params")?.bool("nightMode") ?: return
+                val night = body.dict("params")?.bool("nightMode") ?: return null
                 log.rx("EVENT", "setNightMode $night")
                 delegate.onNightMode(night)
             }
             "requestSiri" -> {
-                val action = body.dict("params")?.int("siriAction")?.toInt() ?: return
+                val action = body.dict("params")?.int("siriAction")?.toInt() ?: return null
                 log.rx("EVENT", "requestSiri action=$action")
                 delegate.onSiriRequest(action)
             }
@@ -646,8 +713,11 @@ class CarPlaySession(
                         val priority = entry.int("transferPriority")?.toInt() ?: 0
                         ResourceTransfer(id, transfer, priority)
                     }
-                log.rx("EVENT", "changeModes $resources")
-                delegate.onChangeModes(ModeChangeRequest(resources))
+                log.rx("EVENT", "changeModes ${body.dict("params")?.let(::formatModes)}")
+                // An iPhone answers with the result. Receivers that get nothing back may not know that they were heard.
+                return delegate.onChangeModes(ModeChangeRequest(resources))?.let {
+                    PlistValue.PDict(linkedMapOf("status" to PlistValue.PInt(0), "params" to modesPlist(it)))
+                }
             }
             "requestUI" -> {
                 val url = body.dict("params")?.string("url").orEmpty()
@@ -656,7 +726,61 @@ class CarPlaySession(
             }
             else -> log.rx("EVENT", "${type.ifEmpty { "(untyped command)" }} ${ReceiverInfo.summarize(body)}")
         }
+        return null
     }
+
+    /** Who owns what, as the phone tells it in `modesChanged` and in its answer to `changeModes`. */
+    private fun modesPlist(modes: Modes) = PlistValue.PDict(
+        linkedMapOf(
+            "resources" to PlistValue.PArray(
+                listOf(
+                    PlistValue.PDict(
+                        linkedMapOf(
+                            "resourceID" to PlistValue.PInt(CarPlayAudio.RESOURCE_SCREEN.toLong()),
+                            "entity" to PlistValue.PInt(modes.screenEntity.toLong()),
+                            "permanentEntity" to PlistValue.PInt(modes.screenPermanentEntity.toLong())
+                        )
+                    ),
+                    PlistValue.PDict(
+                        linkedMapOf(
+                            "resourceID" to PlistValue.PInt(CarPlayAudio.RESOURCE_AUDIO.toLong()),
+                            "entity" to PlistValue.PInt(modes.audioEntity.toLong()),
+                            "permanentEntity" to PlistValue.PInt(modes.audioPermanentEntity.toLong())
+                        )
+                    )
+                )
+            ),
+            "appStates" to PlistValue.PArray(
+                listOf(
+                    PlistValue.PDict(
+                        linkedMapOf(
+                            "appStateID" to PlistValue.PInt(CarPlayAudio.APP_STATE_SPEECH.toLong()),
+                            "entity" to PlistValue.PInt(
+                                if (modes.speechMode == CarPlayAudio.SPEECH_NONE) CarPlayAudio.ENTITY_NONE.toLong()
+                                else CarPlayAudio.ENTITY_CONTROLLER.toLong()
+                            ),
+                            "speechMode" to PlistValue.PInt(modes.speechMode.toLong())
+                        )
+                    ),
+                    PlistValue.PDict(
+                        linkedMapOf(
+                            "appStateID" to PlistValue.PInt(CarPlayAudio.APP_STATE_PHONE_CALL.toLong()),
+                            "entity" to PlistValue.PInt(
+                                if (modes.inCall) CarPlayAudio.ENTITY_CONTROLLER.toLong()
+                                else CarPlayAudio.ENTITY_NONE.toLong()
+                            )
+                        )
+                    ),
+                    PlistValue.PDict(
+                        linkedMapOf(
+                            "appStateID" to PlistValue.PInt(CarPlayAudio.APP_STATE_TURN_BY_TURN.toLong()),
+                            "entity" to PlistValue.PInt(CarPlayAudio.ENTITY_NONE.toLong())
+                        )
+                    )
+                )
+            )
+        )
+    )
 
     private fun sessionParameters(timingPort: Int) = PlistValue.PDict(
         linkedMapOf(
@@ -682,6 +806,20 @@ class CarPlaySession(
                             "type" to PlistValue.PInt(ReceiverInfo.STREAM_MAIN_SCREEN),
                             "streamConnectionID" to PlistValue.PInt(connectionId)
                         ).apply {
+                            if (displayUuid.isNotEmpty()) put("uuid", PlistValue.PString(displayUuid))
+                        }
+                    )
+                )
+            )
+        )
+    )
+
+    private fun screenTeardown(displayUuid: String) = PlistValue.PDict(
+        mapOf(
+            "streams" to PlistValue.PArray(
+                listOf(
+                    PlistValue.PDict(
+                        linkedMapOf<String, PlistValue>("type" to PlistValue.PInt(ReceiverInfo.STREAM_MAIN_SCREEN)).apply {
                             if (displayUuid.isNotEmpty()) put("uuid", PlistValue.PString(displayUuid))
                         }
                     )
@@ -771,6 +909,9 @@ class CarPlaySession(
         return PlistValue.PDict(mapOf("streams" to PlistValue.PArray(listOf(PlistValue.PDict(entry)))))
     }
 
+    /** Whether video should run, and how often someone asked for a new stream. */
+    private data class ScreenWish(val visible: Boolean = true, val renewals: Int = 0)
+
     private inner class AudioSessionControl(
         private val scope: CoroutineScope,
         private val host: String,
@@ -778,7 +919,8 @@ class CarPlaySession(
         private val rtsp: RtspClient,
         override val info: ReceiverInfo,
         private val secret: ByteArray,
-        private val clock: MediaClock
+        private val clock: MediaClock,
+        private val screenWish: MutableStateFlow<ScreenWish>
     ) : SessionControl {
         private val mutex = Mutex()
         private val activeStreams = ConcurrentHashMap<Long, Pair<ActiveAudioStream, List<Job>>>()
@@ -877,52 +1019,7 @@ class CarPlaySession(
             speechMode: Int,
             inCall: Boolean
         ) {
-            val params = PlistValue.PDict(
-                linkedMapOf(
-                    "resources" to PlistValue.PArray(
-                        listOf(
-                            PlistValue.PDict(
-                                linkedMapOf(
-                                    "resourceID" to PlistValue.PInt(CarPlayAudio.RESOURCE_SCREEN.toLong()),
-                                    "entity" to PlistValue.PInt(screenEntity.toLong()),
-                                    "permanentEntity" to PlistValue.PInt(screenPermanentEntity.toLong())
-                                )
-                            ),
-                            PlistValue.PDict(
-                                linkedMapOf(
-                                    "resourceID" to PlistValue.PInt(CarPlayAudio.RESOURCE_AUDIO.toLong()),
-                                    "entity" to PlistValue.PInt(audioEntity.toLong()),
-                                    "permanentEntity" to PlistValue.PInt(audioPermanentEntity.toLong())
-                                )
-                            )
-                        )
-                    ),
-                    "appStates" to PlistValue.PArray(
-                        listOf(
-                            PlistValue.PDict(
-                                linkedMapOf(
-                                    "appStateID" to PlistValue.PInt(CarPlayAudio.APP_STATE_SPEECH.toLong()),
-                                    "entity" to PlistValue.PInt(
-                                        if (speechMode == CarPlayAudio.SPEECH_NONE) CarPlayAudio.ENTITY_ACCESSORY.toLong()
-                                        else CarPlayAudio.ENTITY_CONTROLLER.toLong()
-                                    ),
-                                    "speechMode" to PlistValue.PInt(speechMode.toLong())
-                                )
-                            ),
-                            PlistValue.PDict(
-                                linkedMapOf(
-                                    "appStateID" to PlistValue.PInt(CarPlayAudio.APP_STATE_PHONE_CALL.toLong()),
-                                    "entity" to PlistValue.PInt(
-                                        if (inCall) CarPlayAudio.ENTITY_CONTROLLER.toLong()
-                                        else CarPlayAudio.ENTITY_ACCESSORY.toLong()
-                                    )
-                                )
-                            )
-                        )
-                    )
-                )
-            )
-            sendCommand("modesChanged", params)
+            sendCommand("modesChanged", modesPlist(Modes(audioEntity, audioPermanentEntity, screenEntity, screenPermanentEntity, speechMode, inCall)))
         }
 
         override suspend fun duckAudio(durationMs: Int, volumeDb: Double) {
@@ -945,6 +1042,12 @@ class CarPlaySession(
         }
 
         override suspend fun showCarScreen() = sendCommand("requestUI", null)
+
+        override fun setScreenVisible(visible: Boolean) {
+            if (info.stopsHiddenVideo) screenWish.update { it.copy(visible = visible) }
+        }
+
+        override fun renewScreen() = screenWish.update { it.copy(renewals = it.renewals + 1) }
 
         private suspend fun sendCommand(type: String, params: PlistValue.PDict?) {
             val plist = PlistValue.PDict(linkedMapOf<String, PlistValue>("type" to PlistValue.PString(type)).apply { if (params != null) put("params", params) })

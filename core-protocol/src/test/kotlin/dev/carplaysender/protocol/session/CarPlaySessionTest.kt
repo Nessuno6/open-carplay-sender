@@ -8,6 +8,7 @@ import dev.carplaysender.protocol.api.DisplayConfig
 import dev.carplaysender.protocol.api.NetworkBinder
 import dev.carplaysender.protocol.api.SessionStage
 import dev.carplaysender.protocol.api.WifiCredentials
+import dev.carplaysender.protocol.bplist.BplistDecoder
 import dev.carplaysender.protocol.bplist.PlistValue
 import dev.carplaysender.protocol.crypto.AccessoryIdentity
 import dev.carplaysender.protocol.crypto.ControllerIdentity
@@ -21,6 +22,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -71,7 +73,8 @@ class CarPlaySessionTest {
         override fun onKeyFrameRequested() { keyFrames.add(Unit) }
         override fun onNightMode(night: Boolean) { this.night.add(night) }
         override fun onSiriRequest(action: Int) { siri.add(action) }
-        override fun onChangeModes(request: ModeChangeRequest) { modeChanges.add(request) }
+        var modes: Modes? = null
+        override fun onChangeModes(request: ModeChangeRequest): Modes? { modeChanges.add(request); return modes }
         override fun onRequestUi(url: String) { uiRequests.add(url) }
     }
 
@@ -397,6 +400,131 @@ class CarPlaySessionTest {
             "uuid" to PlistValue.PString("2a"), "hidReport" to PlistValue.PData(byteArrayOf(-2)))))
         assertEquals(HidInputEvent.RotaryKnob(-2), delegate.hid.next()) // its input devices are known too
 
+        receiver.endSession()
+        withTimeout(5_000) { running.await() }
+    }
+
+    @Test
+    fun `the car's request for the screen is answered with who has it now`() = runBlocking {
+        val delegate = Delegate().apply { modes = Modes(audioEntity = 1, audioPermanentEntity = 1, screenEntity = 2, screenPermanentEntity = 2) }
+        val running = async(Dispatchers.Default) { session(delegate).run("127.0.0.1", receiver.port) }
+        withTimeout(10_000) { delegate.ready.await() }
+        receiver.sendCommand(PlistValue.PDict(mapOf("type" to PlistValue.PString("changeModes"), "params" to PlistValue.PDict(mapOf(
+            "resources" to PlistValue.PArray(listOf(PlistValue.PDict(mapOf("resourceID" to PlistValue.PInt(1), "transferType" to PlistValue.PInt(1)))))
+        )))))
+        delegate.modeChanges.next()
+        val answer = BplistDecoder.decode(receiver.answers.next()) as PlistValue.PDict
+        assertEquals(0L, answer.int("status"))
+        val screen = answer.dict("params")!!.array("resources")!!.first() as PlistValue.PDict
+        assertEquals(listOf(1L, 2L, 2L), listOf("resourceID", "entity", "permanentEntity").map(screen::int))
+        // Nobody talks to an assistant, makes a call or navigates. Saying that the car does may make it leave CarPlay.
+        fun appStates(modes: PlistValue.PDict) = modes.array("appStates")!!.filterIsInstance<PlistValue.PDict>()
+            .associate { it.int("appStateID") to (it.int("entity") to it.int("speechMode")) }
+        val quiet = mapOf(1L to (0L to -1L), 2L to (0L to null), 3L to (0L to null))
+        assertEquals(quiet, appStates(answer.dict("params")!!))
+        fun sentModes() = generateSequence { receiver.commands.next() }.first { it.string("type") == "modesChanged" }.dict("params")!!
+        assertEquals(quiet, appStates(sentModes()))
+        val (_, control) = withTimeout(10_000) { delegate.controlReady.await() }
+        control.sendModesChanged(speechMode = CarPlayAudio.SPEECH_RECOGNIZING, inCall = true)
+        assertEquals(mapOf(1L to (1L to 2L), 2L to (1L to null), 3L to (0L to null)), appStates(sentModes()))
+
+        receiver.sendCommand(PlistValue.PDict(mapOf("type" to PlistValue.PString("requestUI"))))
+        delegate.uiRequests.next()
+        assertEquals(0, receiver.answers.next().size) // everything else gets an empty answer
+        receiver.endSession()
+        withTimeout(5_000) { running.await() }
+    }
+
+    @Test
+    fun `the picture can start over for a car that shows CarPlay again`() = runBlocking {
+        val delegate = Delegate()
+        val running = async(Dispatchers.Default) { session(delegate).run("127.0.0.1", receiver.port) }
+        val (_, video) = withTimeout(10_000) { delegate.ready.await() }
+        video.repeatConfig() // nothing to repeat yet
+        video.submitConfig(byteArrayOf(0x67, 0x42, 0, 0x1E), byteArrayOf(0x68, 0x11))
+        video.repeatConfig()
+        val first = receiver.video.next()
+        val second = receiver.video.next()
+        assertEquals(CarPlayVideoHeader.OPCODE_CODEC_DATA to CarPlayVideoHeader.OPCODE_CODEC_DATA, first.first to second.first)
+        assertArrayEquals(first.second, second.second)
+        receiver.endSession()
+        withTimeout(5_000) { running.await() }
+    }
+
+    @Test
+    fun `the video stops while the adapter shows its own screen and starts over on a new stream`() = runBlocking {
+        receiver.ottocast = true
+        val delegate = Delegate()
+        val running = async(Dispatchers.Default) { session(delegate).run("127.0.0.1", receiver.port) }
+        val (_, video) = withTimeout(10_000) { delegate.ready.await() }
+        val (_, control) = withTimeout(10_000) { delegate.controlReady.await() }
+        fun nextPicture() = generateSequence { receiver.video.next() }.first { it.first != CarPlayVideoHeader.OPCODE_HEARTBEAT && it.first != CarPlayVideoHeader.OPCODE_HEARTBEAT_WITH_BODY }
+        fun nextScreenSetup() = generateSequence { receiver.setups.next() }.first { it.int("type") == 110L }
+        val firstId = nextScreenSetup().int("streamConnectionID")
+        video.submitConfig(byteArrayOf(0x67, 0x42, 0, 0x1E), byteArrayOf(0x68, 0x11))
+        val config = nextPicture()
+        video.submitFrame(startCode(0x65, 1), isKeyFrame = true)
+        assertEquals(CarPlayVideoHeader.OPCODE_VIDEO_FRAME, nextPicture().first)
+
+        repeat(3) { round ->
+            control.setScreenVisible(false)
+            assertEquals(110L, receiver.tornDownStreams.next())
+            video.submitFrame(startCode(0x65, 2), isKeyFrame = true) // goes nowhere
+            delegate.keyFrames.clear()
+            control.setScreenVisible(true)
+            assertTrue(nextScreenSetup().int("streamConnectionID") != firstId)
+            delegate.keyFrames.next()
+            val again = nextPicture()
+            assertEquals(CarPlayVideoHeader.OPCODE_CODEC_DATA, again.first)
+            assertArrayEquals(config.second, again.second)
+            video.submitFrame(startCode(0x41, 3), isKeyFrame = false) // useless without a keyframe
+            video.submitFrame(startCode(0x65, 10 + round), isKeyFrame = true)
+            val frame = nextPicture()
+            assertEquals(CarPlayVideoHeader.OPCODE_VIDEO_FRAME, frame.first)
+            assertEquals((10 + round).toByte(), frame.second.last()) // the new key works
+        }
+
+        // Flickering ends in what was wanted last, and the session survives.
+        repeat(20) { control.setScreenVisible(it % 2 == 0) }
+        control.setScreenVisible(true)
+        delay(300)
+        receiver.video.clear()
+        video.submitFrame(startCode(0x65, 99), isKeyFrame = true)
+        assertEquals(99.toByte(), generateSequence(::nextPicture).first { it.first == CarPlayVideoHeader.OPCODE_VIDEO_FRAME }.second.last())
+        assertTrue(running.isActive)
+        receiver.endSession()
+        withTimeout(5_000) { running.await() }
+    }
+
+    @Test
+    fun `any car gets a new stream when CarPlay should show but does not`() = runBlocking {
+        val delegate = Delegate()
+        val running = async(Dispatchers.Default) { session(delegate).run("127.0.0.1", receiver.port) }
+        val (_, video) = withTimeout(10_000) { delegate.ready.await() }
+        val (_, control) = withTimeout(10_000) { delegate.controlReady.await() }
+        video.submitConfig(byteArrayOf(0x67, 0x42, 0, 0x1E), byteArrayOf(0x68, 0x11))
+        repeat(2) { round ->
+            delegate.keyFrames.clear()
+            control.renewScreen()
+            assertEquals(110L, receiver.tornDownStreams.next())
+            delegate.keyFrames.next()
+            video.submitFrame(startCode(0x65, 40 + round), isKeyFrame = true)
+            val frame = generateSequence { receiver.video.next() }.first { it.first == CarPlayVideoHeader.OPCODE_VIDEO_FRAME }
+            assertEquals((40 + round).toByte(), frame.second.last())
+        }
+        assertTrue(running.isActive)
+        receiver.endSession()
+        withTimeout(5_000) { running.await() }
+    }
+
+    @Test
+    fun `other cars keep their video while they show their own screen`() = runBlocking {
+        val delegate = Delegate()
+        val running = async(Dispatchers.Default) { session(delegate).run("127.0.0.1", receiver.port) }
+        withTimeout(10_000) { delegate.ready.await() }
+        val (_, control) = withTimeout(10_000) { delegate.controlReady.await() }
+        control.setScreenVisible(false)
+        assertNull(receiver.tornDownStreams.poll(500, TimeUnit.MILLISECONDS))
         receiver.endSession()
         withTimeout(5_000) { running.await() }
     }
