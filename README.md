@@ -55,9 +55,17 @@ Not with Android alone: CarPlay is made for the iPhone. This app makes the phone
 
 No. It uses [Shizuku](https://shizuku.rikka.app/), which works without root. Without Shizuku you get a simpler built-in dashboard instead of your real apps.
 
+### Why does it need Shizuku, and does it keep working away from Wi-Fi?
+
+DriveBeam needs Shizuku to create the virtual display where your regular Android apps run, and to route car audio and microphone input. Without Shizuku it falls back to a basic built-in dashboard without your apps. It works on Samsung phones as well (development runs on a Galaxy S25 Ultra). If standard Shizuku stops when you leave Wi-Fi or will not start, try [Shizuku-Next](https://github.com/rushiranpise/Shizuku-Next): start it once at home and it keeps running after you leave Wi-Fi, until the phone restarts.
+
 ### Does it work with my car?
 
 It is a beta, so please try it and report back. It has been tested against the DiPlay receiver on a tablet. It also connects to a Mini F60 (EntryEVO) and shows its picture there; other BMW and Mini head units (NBT Evo, EntryNav2) are supported but untested. Your car or adapter needs **wireless** CarPlay; a USB-only CarPlay connection is not supported.
+
+### My car only has wired CarPlay. Will it work, or can I use a wireless CarPlay adapter?
+
+Wired CarPlay over USB is not supported, because Android cannot act as a USB CarPlay sender without root. A USB adapter that converts wired CarPlay into **wireless** CarPlay should work in theory, since DriveBeam speaks wireless CarPlay, though no specific adapter is confirmed yet. If you try one and it does not connect, please send a log under **Settings → Diagnostics → Report a problem** (see [Reporting a problem](#reporting-a-problem)).
 
 ### My screen is not a touchscreen. Can I use the car's controller, such as BMW's iDrive?
 
@@ -65,15 +73,31 @@ Yes. The car's knob moves through the interface, and it types with letters in a 
 
 ### Is it the same as Android Auto?
 
-No. Android Auto needs a car that supports it and only shows apps made for it. This app is for screens that only offer CarPlay, and it shows regular Android apps.
+No. Android Auto needs a car that supports it and only shows apps made for it. This app connects over wireless CarPlay instead, and shows regular Android apps.
+
+### My car already has Android Auto. Can I still use DriveBeam?
+
+Yes, as long as your car (or an adapter) supports **wireless CarPlay**. DriveBeam connects over CarPlay rather than Android Auto, so you can use it to run regular Android apps on the car screen, or to use the full display on cars where Android Auto only fills part of the screen (such as some Ram and Stellantis trucks). It cannot add wireless Android Auto to a car that only has wired Android Auto.
+
+### Can it work the other way around (iPhone on Android Auto, or wired Android Auto to CarPlay)?
+
+No. DriveBeam only lets an Android phone connect to a wireless CarPlay screen.
 
 ### Which phones does it work on?
 
-Android 12 or newer. The interface comes in Samsung One UI and Material 3 Expressive style. Development happens on Samsung Galaxy phones; other brands may behave differently.
+Android 12 or newer. Any Android device with Bluetooth, Wi-Fi and Shizuku should work, including Android tablets or Android head units connecting to a wireless CarPlay screen or HUD. The interface comes in Samsung One UI and Material 3 Expressive style. Development happens on Samsung Galaxy phones; other devices may behave differently.
 
 ### Does sound and the microphone work?
 
 Music and navigation prompts do, with Shizuku running. Gemini with the car's microphone is confirmed only with the DiPlay receiver on a tablet. In a Mini, Gemini and Bixby do not work properly yet; see [Known problems and to-do](#known-problems-and-to-do). If the assistant does not hear you in your car, try the phone's microphone under **Settings → Assistant's microphone**.
+
+### Which voice assistants are supported?
+
+Gemini and Bixby for now. Only assistants that start listening right away without taking over the whole screen are offered; other assistants are being looked at, though it is not yet certain whether they meet those requirements.
+
+### My car shows up (or pairs over Bluetooth), but it will not connect. What should I do?
+
+Pair and connect the phone to the car over normal Bluetooth first (as for calls and music), turn Wi-Fi on and make sure Shizuku is running, then tap the car under **Cars** (or **Pair a new car** if it is not listed). If it still fails or asks to restart, open **Settings → Diagnostics → Report a problem** to share a cleaned log on GitHub; see [Reporting a problem](#reporting-a-problem).
 
 ## Known problems and to-do
 
