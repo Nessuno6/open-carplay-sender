@@ -59,6 +59,10 @@ No. It uses [Shizuku](https://shizuku.rikka.app/), which works without root. Wit
 
 It is a beta, so please try it and report back. It has been tested against the DiPlay receiver on a tablet. It also connects to a Mini F60 (EntryEVO) and shows its picture there; other BMW and Mini head units (NBT Evo, EntryNav2) are supported but untested. Your car or adapter needs **wireless** CarPlay; a USB-only CarPlay connection is not supported.
 
+### My screen is not a touchscreen. Can I use the car's controller, such as BMW's iDrive?
+
+Yes. The car's knob moves through the interface, and it types with letters in a circle. Both worked when tested, but not yet on a BMW NBT Evo. Some things are still awkward without touch, and making that easier is on the [to-do list](#known-problems-and-to-do). If something is hard to reach, please [tell us](https://github.com/Nessuno6/drivebeam/issues).
+
 ### Is it the same as Android Auto?
 
 No. Android Auto needs a car that supports it and only shows apps made for it. This app is for screens that only offer CarPlay, and it shows regular Android apps.
