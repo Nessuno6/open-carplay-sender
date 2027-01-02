@@ -89,7 +89,7 @@ Android 12 or newer. Any Android device with Bluetooth, Wi-Fi and Shizuku should
 
 ### Does sound and the microphone work?
 
-Music and navigation prompts do, with Shizuku running. Gemini with the car's microphone is confirmed only with the DiPlay receiver on a tablet, and it often answers only in writing there. In a Mini, Gemini and Bixby do not work properly yet; see [Known problems and to-do](#known-problems-and-to-do). If the assistant does not hear you in your car, try the phone's microphone under **Settings → Assistant's microphone**.
+Music does, with Shizuku running. Navigation does with the DiPlay receiver on a tablet; a Mini played music but no navigation, so beta.15 sends navigation along with the music in such cars, which nobody has confirmed yet. Notifications are silent while the car is connected, unless you turn on **Settings → Notification sounds**. Gemini with the car's microphone is confirmed only with the DiPlay receiver on a tablet, and it often answers only in writing there. In a Mini, Gemini and Bixby do not work properly yet; see [Known problems and to-do](#known-problems-and-to-do). If the assistant does not hear you in your car, try the phone's microphone under **Settings → Assistant's microphone**.
 
 ### Which voice assistants are supported?
 

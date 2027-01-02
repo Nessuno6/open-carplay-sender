@@ -46,9 +46,11 @@ internal class CarAudioBridge(private val shell: Context) {
                 AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE,
                 AudioAttributes.USAGE_ASSISTANT,
                 AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY,
-                AudioAttributes.USAGE_NOTIFICATION,
-                AudioAttributes.USAGE_NOTIFICATION_EVENT,
                 AudioAttributes.USAGE_ALARM
+            )
+            CHANNEL_NOTIFICATIONS -> intArrayOf(
+                AudioAttributes.USAGE_NOTIFICATION,
+                AudioAttributes.USAGE_NOTIFICATION_EVENT
             )
             CHANNEL_VOIP_DOWNLINK -> intArrayOf(
                 AudioAttributes.USAGE_VOICE_COMMUNICATION,
@@ -421,6 +423,7 @@ internal class CarAudioBridge(private val shell: Context) {
         const val CHANNEL_PROMPTS = 1
         const val CHANNEL_VOIP_DOWNLINK = 2
         const val CHANNEL_ASSISTANT = 3
+        const val CHANNEL_NOTIFICATIONS = 4
 
         private val ASSISTANTS = listOf("com.google.android.googlequicksearchbox", "com.google.android.apps.bard", "com.samsung.android.bixby.agent")
 

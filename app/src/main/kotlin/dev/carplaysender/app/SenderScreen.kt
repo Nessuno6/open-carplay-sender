@@ -401,6 +401,10 @@ fun SenderScreen(
             }
             AssistantMicrophoneCard()
         }
+        item(key = "settings-sound") {
+            SectionLabel("Sound")
+            NotificationSoundCard()
+        }
         item(key = "settings-keyboard") {
             SectionLabel("Keyboard")
             KeyboardCard()

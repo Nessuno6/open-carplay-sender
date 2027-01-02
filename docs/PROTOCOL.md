@@ -401,7 +401,9 @@ Both directions use the same layout, with one audio frame per packet:
 | Tag | 16 | |
 | Counter | 8 | Little-endian, starts at 0. It is also the nonce |
 
-For music, only bytes 4 to 11 of the header, the timestamp and SSRC, are authenticated. Speech (types 100 and 101) is signed with the **whole header** for receivers below AirPlay 500, and from then on as the car's microphone signs: a Mini (280) and a BYD (450) sign their microphone so, and the Mini played music but no speech that was signed like music. Status: **Unit-tested**, and tried in no car yet. The timestamp counts samples at the format's own rate. The app uses the stream type as payload type, which is **Assumed** to be right for real cars.
+For music, only bytes 4 to 11 of the header, the timestamp and SSRC, are authenticated. Speech (types 100 and 101) is signed with the **whole header** for receivers below AirPlay 500, and from then on as the car's microphone signs: a Mini (280) and a BYD (450) sign their microphone so, and the Mini played no speech that was signed like music. Signed with the whole header it stayed silent too, so something else is missing there, and how it wants its speech signed is unknown. The timestamp counts samples at the format's own rate. The app uses the stream type as payload type, which is **Assumed** to be right for real cars.
+
+**Speech that is accepted but not heard.** A Mini answers the SETUP of types 100 and 101 with 200 and a `dataPort`, but without the `controlPort` it gives for music. It lists them with a `sampleTime` in its answers to `/feedback`, yet nothing was heard. For receivers below AirPlay 500 the app therefore mixes announcements and the assistant's answers into the music stream. Status: **Unit-tested**, and tried in no car yet.
 
 If the car gave a `controlPort`, the app also sends it a 20-byte timing packet once a second: `80 D4` (`90 D4` the first time), sequence, RTP time, NTP time, next RTP time. Whether any car needs this is unknown.
 

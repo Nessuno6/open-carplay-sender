@@ -44,10 +44,15 @@ class ReceiverInfo(
 ) {
     /**
      * Whether speech packets (types 100 and 101) are signed with their whole header, until the car's microphone
-     * shows it. A Mini (AirPlay 280) and a BYD (450) sign theirs so, and the Mini played no speech that was signed
-     * otherwise. A newer receiver (950) does not.
+     * shows it. A Mini (AirPlay 280) and a BYD (450) sign theirs so. A newer receiver (950) does not.
      */
-    val signsWholeHeader: Boolean get() = (sourceVersion.substringBefore('.').toIntOrNull() ?: Int.MAX_VALUE) < 500
+    val signsWholeHeader: Boolean get() = isOlder(sourceVersion)
+
+    /**
+     * Whether navigation and the assistant's answers go into the music stream. A Mini accepts the streams for speech
+     * and reports them as playing, but nothing was heard, however they were signed, while music always plays.
+     */
+    val speaksWithMusic: Boolean get() = speaksWithMusic(sourceVersion)
 
     val hidDeviceCount: Int get() = hidDevices.size
     val supportsAudio: Boolean get() = audioFormats.isNotEmpty()
@@ -111,6 +116,11 @@ class ReceiverInfo(
     }
 
     companion object {
+        /** See the property of the same name. */
+        internal fun speaksWithMusic(sourceVersion: String) = isOlder(sourceVersion)
+
+        private fun isOlder(sourceVersion: String) = (sourceVersion.substringBefore('.').toIntOrNull() ?: Int.MAX_VALUE) < 500
+
         const val STREAM_MAIN_SCREEN = 110L
 
         /**

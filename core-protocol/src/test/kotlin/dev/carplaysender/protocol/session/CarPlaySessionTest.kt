@@ -346,10 +346,18 @@ class CarPlaySessionTest {
         withTimeout(5_000) { running.await() }
     }
 
+    private fun older(version: String) = ReceiverInfo.speaksWithMusic(version)
+
     private val prompt = AudioStreamRequest(CarPlayAudio.STREAM_ALT, CarPlayAudio.TYPE_DEFAULT, AudioFormatSpec.OPUS_48K_MONO, 120)
     private val music = AudioStreamRequest(CarPlayAudio.STREAM_MEDIA, CarPlayAudio.TYPE_MEDIA, AudioFormatSpec.AAC_LC_48K_STEREO, 250)
 
-    /** A Mini answered every SETUP for prompts and played none of them, while music was fine. */
+    @Test
+    fun `only an older car gets speech with the music`() {
+        for ((version, older) in listOf("280.33.8" to true, "450.14.1" to true, "950.7.1" to false, "odd" to false)) {
+            assertEquals(older, older(version), version)
+        }
+    }
+
     @Test
     fun `an older car can read prompts as well as music`() = speechIn({ sourceVersion = "280.33.8"; signsWholeHeader = true }) { control, _ ->
         control.openAudioStream(prompt)!!.downlink.submitFrame(byteArrayOf(9, 8, 7, 6))

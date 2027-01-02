@@ -624,7 +624,8 @@ class CarPlaySession(
         var frames = 0L
         var bytes = 0L
         var loggedFirstFrames = false
-        var soundReport = ""
+        var playing = ""
+        var reports = 0
         while (true) {
             val totalFrames = video.sentFrames
             val totalBytes = video.sentBytes
@@ -668,22 +669,26 @@ class CarPlaySession(
             feedbackSentAt = System.nanoTime()
             val answer = withContext(NonCancellable) { rtsp.request("POST", "/feedback", quiet = true, timeoutMs = FEEDBACK_TIMEOUT_MS) }
             feedbackSentAt = 0L
-            val report = describeSound(answer)
-            if (report != soundReport) {
-                soundReport = report
-                if (report.isNotEmpty()) log.info("AUDIO", "The car plays: $report")
+            val streams = soundStreams(answer)
+            val types = streams.joinToString { "${it.int("type")}" }
+            if (types != playing) {
+                playing = types
+                reports = SOUND_REPORTS
+            }
+            if (streams.isNotEmpty() && reports > 0) {
+                reports--
+                log.info("AUDIO", "The car reports: " + streams.joinToString { ReceiverInfo.summarize(PlistValue.PDict(it.entries - "streamConnectionID")) })
             }
         }
     }
 
     /**
-     * Which sound streams the car reports in its answer to `/feedback`, without the numbers that change all the time.
-     * It names a position only for a stream it got packets for that it could read, so this shows silent ones.
+     * The sound streams in the car's answer to `/feedback`, with how far each has played. A stream that is listed
+     * may still be silent: a Mini lists speech that nobody hears.
      */
-    private fun describeSound(answer: RtspResponse): String = runCatching {
+    private fun soundStreams(answer: RtspResponse): List<PlistValue.PDict> = runCatching {
         (answer.bodyAsPlist() as? PlistValue.PDict)?.array("streams").orEmpty().filterIsInstance<PlistValue.PDict>()
-            .joinToString(", ") { stream -> "type=${stream.int("type")} {${stream.entries.keys.sorted().joinToString(" ")}}" }
-    }.getOrDefault("")
+    }.getOrDefault(emptyList())
 
     private fun formatModes(modes: PlistValue.PDict): String {
         fun list(key: String) = modes.array(key).orEmpty().filterIsInstance<PlistValue.PDict>()
@@ -1096,6 +1101,7 @@ class CarPlaySession(
         const val IAP2_CLIENT_TYPE_UUID = "E9459FD0-BCAD-4C45-820F-1E72447EF2F2"
         const val FEEDBACK_MS = 1_000L
         const val UDP_KEEPALIVE_MS = 5_000L
+        const val SOUND_REPORTS = 3
         const val FEEDBACK_TIMEOUT_MS = 20_000L
         const val TEARDOWN_MS = 1_000L
         const val EARLIER_STREAMS = 4

@@ -669,7 +669,10 @@ class SenderController(
                 rememberVehicle(v.copy(name = resolvedName, connectedAtMs = System.currentTimeMillis()))
             }
             val listener = { Assistants.choose(Assistants.installed(context), CarPreferences.get(context).settings.value.assistant)?.listener }
-            val controller = CarAudioController(context, control, listener, { CarPreferences.get(context).settings.value.assistantHearsCar }) { protocolLog.info("AUDIO", it) }
+            val preferences = CarPreferences.get(context).settings
+            val controller = CarAudioController(
+                context, control, listener, { preferences.value.assistantHearsCar }, { preferences.value.notificationSounds }
+            ) { protocolLog.info("AUDIO", it) }
             audio = controller
             music = MusicWatch(context, nowPlaying) { protocolLog.info("MUSIC", it) }
             appsService?.let { controller.setService(it) }

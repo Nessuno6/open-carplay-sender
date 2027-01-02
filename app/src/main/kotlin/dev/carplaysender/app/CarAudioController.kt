@@ -54,6 +54,8 @@ class CarAudioController(
     private val assistantListener: () -> String?,
     /** False if the user wants assistants to keep the phone's microphone. */
     private val assistantHearsCar: () -> Boolean,
+    /** False if notifications stay silent while the car is connected. */
+    private val notificationSounds: () -> Boolean,
     private val log: (String) -> Unit
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -81,6 +83,10 @@ class CarAudioController(
     private val telephonyChoices = control.info.voiceStreams(CarPlayAudio.TYPE_TELEPHONY)
     private val mainChannel = MainAudioChannel()
     private val ducking = mediaChoice?.format?.let { MusicDucking(it.sampleRate, it.channels) }
+    /** Announcements that go with the music, in cars that do not play them otherwise. */
+    private val spoken = mediaChoice?.format
+        ?.takeIf { control.info.speaksWithMusic && it.sampleRate == promptChoice?.format?.sampleRate && promptChoice.format.channels == 1 }
+        ?.let { SpokenWithMusic(it.channels) }
     /** While the assistant has the car's sound. */
     @Volatile private var musicReturn: MusicReturn? = null
 
@@ -91,7 +97,8 @@ class CarAudioController(
             log(
                 "Audio plan: media=${mediaChoice?.describe() ?: "none"}, " +
                     "prompts=${promptChoice?.describe() ?: "none"}, " +
-                    "speech=${speechChoices.firstOrNull()?.describe() ?: "none"}"
+                    "speech=${speechChoices.firstOrNull()?.describe() ?: "none"}" +
+                    if (spoken != null) "; announcements and answers go with the music" else ""
             )
         }
     }
@@ -109,6 +116,7 @@ class CarAudioController(
         }
         promptChoice?.let { choice ->
             jobs += scope.launch { runPromptLoop(next, choice) }
+            jobs += scope.launch { readNotificationSounds(next, choice.format) }
         }
         if (telephonyChoices.firstOrNull()?.supportsMic == true) {
             jobs += scope.launch { monitorVoipCalls(next) }
@@ -235,10 +243,16 @@ class CarAudioController(
      * Tells the car who has its screen and sound. One message after the other, each with what is true when its
      * turn comes, so that the last one the car gets is right, however fast things changed.
      */
-    private suspend fun tellCar(phoneHasSound: Boolean = false, speechMode: Int = CarPlayAudio.SPEECH_NONE, inCall: Boolean = false) = telling.withLock {
+    private suspend fun tellCar(
+        phoneHasSound: Boolean = false,
+        speechMode: Int = CarPlayAudio.SPEECH_NONE,
+        inCall: Boolean = false,
+        /** The sound goes back to the car soon, as after an announcement. */
+        briefly: Boolean = false
+    ) = telling.withLock {
         control.sendModesChanged(
             audioEntity = if (phoneHasSound) CarPlayAudio.ENTITY_CONTROLLER else audioEntity,
-            audioPermanentEntity = if (phoneHasSound) CarPlayAudio.ENTITY_CONTROLLER else audioPermanentEntity,
+            audioPermanentEntity = if (phoneHasSound && !briefly) CarPlayAudio.ENTITY_CONTROLLER else audioPermanentEntity,
             screenEntity = screenEntity,
             screenPermanentEntity = screenPermanentEntity,
             speechMode = speechMode,
@@ -258,6 +272,8 @@ class CarAudioController(
         var lastAudibleMs = 0L
         /** Chunks that piled up while the stream opened. They make all that follows late. */
         var behind = 0
+        /** Whether the car knows that the phone plays music, rather than just announcing something. */
+        var hasMusic = false
 
         try {
             ParcelFileDescriptor.AutoCloseInputStream(pfd).use { input ->
@@ -271,19 +287,29 @@ class CarAudioController(
                             closeStreamSafely(stream); stream = null
                             mainChannel.musicClosed()
                         }
-                        if (!mediaSuppressed.get()) musicReturn?.heard(System.currentTimeMillis(), isAudible(buf, read))
+                        if (mediaSuppressed.get()) {
+                            hasMusic = false
+                            spoken?.clear()
+                        } else {
+                            musicReturn?.heard(System.currentTimeMillis(), isAudible(buf, read))
+                        }
                         continue
                     }
 
                     val now = System.currentTimeMillis()
-                    val audible = isAudible(buf, read)
+                    val plays = isAudible(buf, read)
+                    val audible = plays || spoken?.isWaiting(now) == true
                     if (audible) lastAudibleMs = now
 
+                    if (plays && !hasMusic) {
+                        hasMusic = true
+                        if (stream != null) scope.launch { runCatching { tellCar(phoneHasSound = true) } }
+                    }
                     if (stream == null) {
                         if (!audible) continue
                         val opened = mainChannel.openMusic {
                             runCatching {
-                                tellCar(phoneHasSound = true)
+                                tellCar(phoneHasSound = true, briefly = !hasMusic)
                             }
                             openStreamSafely(AudioStreamRequest(choice.type, choice.audioType, fmt, audioLatencyMs = MEDIA_LATENCY_MS))
                         } ?: continue
@@ -296,6 +322,7 @@ class CarAudioController(
                     }
 
                     ducking?.apply(buf, read, now)
+                    spoken?.mixInto(buf, read)
                     encoder?.encode(buf, 0, read)
 
                     if (!audible && now - lastAudibleMs >= MEDIA_IDLE_TEARDOWN_MS) {
@@ -303,6 +330,7 @@ class CarAudioController(
                         stream?.let { closeStreamSafely(it) }
                         stream = null
                         mainChannel.musicClosed()
+                        if (!hasMusic) scope.launch { runCatching { tellCar() } } // so that the radio goes on
                     }
                 }
             }
@@ -315,6 +343,25 @@ class CarAudioController(
             stream?.let { closeStreamSafely(it) }
             mainChannel.musicClosed()
             runCatching { svc.closeAudioCapture(CHANNEL_MEDIA) }
+        }
+    }
+
+    private val notifications = Channel<ByteArray>(25, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+
+    /** Takes the sounds of notifications away from the phone, and hands them to the other announcements only if wanted. */
+    private suspend fun readNotificationSounds(svc: ICarDisplayService, format: AudioFormatSpec) {
+        val pipe = openCaptureSafely(svc, CHANNEL_NOTIFICATIONS, format.sampleRate, format.channels) ?: return
+        val buffer = ByteArray(format.samplesPerPacket * format.channels * 2)
+        try {
+            ParcelFileDescriptor.AutoCloseInputStream(pipe).use { input ->
+                while (scope.isActive && !closed && readFully(input, buffer) == buffer.size) {
+                    if (notificationSounds() && isAudible(buffer, buffer.size)) notifications.trySend(buffer.copyOf())
+                }
+            }
+        } catch (e: IOException) {
+            log("Notification sounds stopped: ${e.message}")
+        } finally {
+            runCatching { svc.closeAudioCapture(CHANNEL_NOTIFICATIONS) }
         }
     }
 
@@ -337,6 +384,9 @@ class CarAudioController(
                     // forward EVERY 20 ms chunk continuously so the assistant stream stays locked 1:1
                     // to AudioRecord's hardware clock with no dropped quiet syllables or drift.
                     val voiceSink = activeVoiceChannel.get()
+                    val notification = notifications.tryReceive().getOrNull()
+                    // Not while the assistant listens, which would take it for its own voice.
+                    if (notification != null && voiceSink == null) Pcm.mix(buf, notification).copyInto(buf)
                     if (voiceSink != null && voiceSink.sampleRate == fmt.sampleRate && voiceSink.channels == fmt.channels) {
                         if (stream != null) {
                             encoder?.close(); encoder = null
@@ -350,6 +400,10 @@ class CarAudioController(
                     val audible = isAudible(buf, read)
                     if (audible) lastAudibleMs = now
                     ducking?.onPrompt(now, audible)
+                    if (spoken != null) {
+                        if (audible || now - lastAudibleMs < PROMPT_TAIL_MS) spoken.add(buf, read, now)
+                        continue
+                    }
 
                     if (stream == null) {
                         if (!audible) continue
@@ -510,6 +564,8 @@ class CarAudioController(
             val carMic = assistantHearsCar()
             var lastSpokenMs = 0L
             var audibleRunFrames = 0
+            /** The latest sound, so that an answer that moves over to the music keeps its beginning. */
+            val recent = ArrayDeque<VoiceChunk>()
             val paceMs = fmt.frameDurationMs.toLong().coerceAtLeast(10L)
 
             // Discard any stale chunks buffered during RTSP SETUP so we don't burst into the
@@ -522,11 +578,16 @@ class CarAudioController(
                 // keep-alive only if capture pauses longer than ~1.5 frame intervals.
                 val prompt = withTimeoutOrNull(paceMs + 15L) { promptForward.receive() }
                 val other = otherSound.tryReceive().getOrNull()
-                val chunk = when {
+                val sound = when {
                     other == null -> prompt
                     prompt == null -> VoiceChunk(other, audible = true)
                     else -> VoiceChunk(Pcm.mix(prompt.pcm, other), audible = true)
-                }?.let { VoiceChunk(Pcm.slowDown(it.pcm, factor), it.audible) }
+                }
+                val chunk = sound?.let { VoiceChunk(Pcm.slowDown(it.pcm, factor), it.audible) }
+                if (spoken != null && sound != null) {
+                    recent.addLast(sound)
+                    if (recent.size > RECENT_CHUNKS) recent.removeFirst()
+                }
                 val now = System.currentTimeMillis()
                 // The assistant waits for this, so that it hears one microphone from its first word on.
                 if (!ready.isCompleted && (link.micFrames > 0 || !link.hasMic || !carMic || now - openedMs >= CAR_MIC_WAIT_MS)) {
@@ -543,6 +604,17 @@ class CarAudioController(
                         // Ignore Gemini's short (<350 ms) start-listening chime so we don't
                         // switch to SPEECH_SPEAKING and tear down the mic while the user is talking.
                         val pastChimeWindow = now - startMs >= ASSISTANT_CHIME_IGNORE_MS
+                        // Not while it listens, because the car's microphone goes with this stream.
+                        if (spoken != null && audibleRunFrames % 9 == 0 && audibleRunFrames >= 18 && pastChimeWindow &&
+                            (listener == null || !runCatching { svc.isListening(listener) }.getOrDefault(false))
+                        ) {
+                            hasSpoken = true
+                            log("The assistant answers, together with the music")
+                            recent.dropWhile { !it.audible }.forEach { spoken.add(it.pcm, it.pcm.size, now) }
+                            activeVoiceChannel.compareAndSet(voiceSink, null)
+                            while (true) promptForward.tryReceive().getOrNull()?.let { spoken.add(it.pcm, it.pcm.size, now) } ?: break
+                            break
+                        }
                         if (!hasSpoken && (audibleRunFrames >= 18 && pastChimeWindow || audibleRunFrames >= 25)) {
                             hasSpoken = true
                             // Never block the 20 ms audio loop on an RTSP control round-trip.
@@ -730,7 +802,7 @@ class CarAudioController(
         withContext(NonCancellable) {
             val svc = service
             stopReading(captureJobs) {
-                for (channel in listOf(CHANNEL_MEDIA, CHANNEL_PROMPTS, CHANNEL_VOIP_DOWNLINK, CHANNEL_ASSISTANT)) {
+                for (channel in listOf(CHANNEL_MEDIA, CHANNEL_PROMPTS, CHANNEL_VOIP_DOWNLINK, CHANNEL_ASSISTANT, CHANNEL_NOTIFICATIONS)) {
                     runCatching { svc?.closeAudioCapture(channel) }
                 }
             }
@@ -756,6 +828,7 @@ class CarAudioController(
         const val CHANNEL_PROMPTS = 1
         const val CHANNEL_VOIP_DOWNLINK = 2
         const val CHANNEL_ASSISTANT = 3
+        const val CHANNEL_NOTIFICATIONS = 4
         const val UID_PRESET_VOICE_COMMUNICATION = -1
 
         const val VOCODER_INFO = "vocoderInfo"
@@ -772,6 +845,8 @@ class CarAudioController(
         const val ASSISTANT_READY_MS = 4_000L
         const val ASSISTANT_CHIME_IGNORE_MS = 1_200L
         const val SPEECH_PAUSE_HOLD_MS = 600L
+        /** Of 20 ms each. */
+        const val RECENT_CHUNKS = 50
         const val CALL_MODE_SETTLE_MS = 700L
         const val CALL_POLL_MS = 500L
         const val SILENCE_PEAK_THRESHOLD = 16

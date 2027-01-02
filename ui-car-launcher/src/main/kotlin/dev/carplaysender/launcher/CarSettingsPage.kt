@@ -75,6 +75,11 @@ internal fun CarSettingsPage(host: CarLauncherHost, catalog: AppCatalog?) {
                     preferences.update { it.copy(assistantHearsCar = car) }
                 }
             }
+            item(key = "notification-sounds") {
+                Tick(NOTIFICATION_SOUNDS, settings.notificationSounds, NOTIFICATION_SOUNDS_HINT, setting = true) {
+                    preferences.update { it.copy(notificationSounds = !it.notificationSounds) }
+                }
+            }
             item(key = "keyboard") {
                 Options("Keyboard", CarKeyboard.entries.map { it to it.label }, settings.keyboard, hint = settings.keyboard.about) { keyboard ->
                     preferences.update { it.copy(keyboard = keyboard) }

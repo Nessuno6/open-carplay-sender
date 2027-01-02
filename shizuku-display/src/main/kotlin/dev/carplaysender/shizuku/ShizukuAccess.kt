@@ -35,7 +35,7 @@ class ShizukuAccess(private val context: Context, private val debuggable: Boolea
         .daemon(false) // it must not outlive the app and leave a display behind
         .processNameSuffix("cardisplay")
         .debuggable(debuggable)
-        .version(13)
+        .version(14)
 
     private var users = 0
     private var binding = false
