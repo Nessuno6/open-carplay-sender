@@ -80,6 +80,9 @@ class CarAudioController(
     private val speechChoices = control.info.voiceStreams(CarPlayAudio.TYPE_SPEECH)
     private val telephonyChoices = control.info.voiceStreams(CarPlayAudio.TYPE_TELEPHONY)
     private val mainChannel = MainAudioChannel()
+    private val ducking = mediaChoice?.format?.let { MusicDucking(it.sampleRate, it.channels) }
+    /** While the assistant has the car's sound. */
+    @Volatile private var musicReturn: MusicReturn? = null
 
     init {
         if (!control.info.supportsAudio) {
@@ -249,6 +252,7 @@ class CarAudioController(
                             closeStreamSafely(stream); stream = null
                             mainChannel.musicClosed()
                         }
+                        if (!mediaSuppressed.get()) musicReturn?.heard(System.currentTimeMillis(), isAudible(buf, read))
                         continue
                     }
 
@@ -277,6 +281,7 @@ class CarAudioController(
                         continue
                     }
 
+                    ducking?.apply(buf, read, now)
                     encoder?.encode(buf, 0, read)
 
                     if (!audible && now - lastAudibleMs >= MEDIA_IDLE_TEARDOWN_MS) {
@@ -330,6 +335,7 @@ class CarAudioController(
                     val now = System.currentTimeMillis()
                     val audible = isAudible(buf, read)
                     if (audible) lastAudibleMs = now
+                    ducking?.onPrompt(now, audible)
 
                     if (stream == null) {
                         if (!audible) continue
@@ -486,6 +492,7 @@ class CarAudioController(
             val openedMs = System.currentTimeMillis()
             var startMs = openedMs
             var turn = AssistantTurn(openedMs)
+            val music = MusicReturn(openedMs).also { musicReturn = it }
             val listener = assistantListener()
             val carMic = assistantHearsCar()
             var lastSpokenMs = 0L
@@ -558,7 +565,11 @@ class CarAudioController(
                     encoder.encode(keepAlive, 0, keepAlive.size)
                 }
 
-                if (turn.isOver(now) { listener != null && runCatching { svc.isListening(listener) }.getOrDefault(false) }) break
+                val musicIsBack = music.isBack(now)
+                if (turn.isOver(now, musicIsBack) { listener != null && runCatching { svc.isListening(listener) }.getOrDefault(false) }) {
+                    if (musicIsBack) log("The music goes on, so the assistant is done")
+                    break
+                }
             }
         } catch (_: CancellationException) {
             // Cancelled by a newer assistant press or session shutdown.
@@ -566,6 +577,7 @@ class CarAudioController(
             log("Assistant audio ended: ${e.message}")
         } finally {
             ready.complete(Unit)
+            musicReturn = null
             activeVoiceChannel.compareAndSet(voiceSink, null)
             promptForward.close()
             others?.cancel()

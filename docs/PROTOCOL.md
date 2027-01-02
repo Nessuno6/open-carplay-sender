@@ -433,7 +433,7 @@ Commands are `POST /command` with a plist `{type, params}`. The phone sends them
 |---|---|
 | `modesChanged` | Who owns the screen and sound now, and whether there is speech or a call |
 | `iAPSendMessage` | iAP2 data |
-| `duckAudio` / `unduckAudio` | Lower or restore the car's own sound: `durationMs`, `volume` in dB. Implemented, but the app does not use them yet |
+| `duckAudio` / `unduckAudio` | Lower or restore the car's own sound: `durationMs`, `volume` in dB. Implemented, but not used: the app lowers the music itself while navigation speaks, by 12 dB, before it sends it |
 | `requestUI` | No `params`. Asks the car to show its own screen; CarPlay and its sound go on. The app's button for it shows `oemIconLabel` and `oemIcon` from `/info`. When the user returns, the car sends `requestUI` or `changeModes`. **Not tested in a car** |
 
 ### Ownership

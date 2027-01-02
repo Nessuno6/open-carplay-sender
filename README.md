@@ -125,7 +125,6 @@ If it still fails or asks to restart, open **Settings → Diagnostics → Report
 **To do**
 
 - Make the car screen easier to use without touch, with only a knob such as BMW's iDrive controller.
-- Lower the music while navigation speaks. The commands exist, but nothing uses them yet.
 - Support older units that need Apple's older pairing method (MFi-SAP), if any turn up.
 
 **Maybe later**
