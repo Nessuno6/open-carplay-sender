@@ -55,6 +55,7 @@ class CarDisplayService(private val base: Context) : ICarDisplayService.Stub() {
     private val audioBridge = CarAudioBridge(shell)
     private val playerWatch = PlayerWatch(shell)
     private val callTest = CallTest(shell)
+    private val callAudio = CallAudio(shell)
     private val injectInputEvent = InputManager::class.java.getMethod("injectInputEvent", InputEvent::class.java, Int::class.java)
     private val setDisplayId = InputEvent::class.java.getMethod("setDisplayId", Int::class.java)
     // Calls arrive on several threads. Those that change the display or its windows take turns, so that none works on
@@ -620,6 +621,18 @@ class CarDisplayService(private val base: Context) : ICarDisplayService.Stub() {
 
     override fun closeMicInjection() =
         reporting("closeMicInjection") { audioBridge.closeMicInjection() }
+
+    override fun canCarryCall(): Boolean {
+        val token = Binder.clearCallingIdentity()
+        return try {
+            callAudio.canCarry()
+        } catch (e: Exception) { // then it stays on the phone, which always works
+            ServiceLog.w(TAG, "Could not tell whether the call may go to the car", e)
+            false
+        } finally {
+            Binder.restoreCallingIdentity(token)
+        }
+    }
 
     override fun testCall(): Int = reporting("testCall") {
         val token = Binder.clearCallingIdentity()

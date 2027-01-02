@@ -49,8 +49,9 @@ class ReceiverInfo(
     val signsWholeHeader: Boolean get() = isOlder(sourceVersion)
 
     /**
-     * Whether navigation and the assistant's answers go into the music stream. A Mini accepts the streams for speech
-     * and reports them as playing, but nothing was heard, however they were signed, while music always plays.
+     * Whether navigation and the assistant's answers go into the music stream. A Mini accepts the stream for
+     * announcements (type 101) and reports it as playing, but nothing was heard, however it was signed. Calls (type 100),
+     * signed with the whole header, and music do play.
      */
     val speaksWithMusic: Boolean get() = speaksWithMusic(sourceVersion)
 

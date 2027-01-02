@@ -477,8 +477,8 @@ fun SenderScreen(
             }
         }
         item(key = "settings-call-test") {
-            SectionLabel("Normal calls over CarPlay")
-            CallTestCard(onTestCall)
+            SectionLabel("Phone calls")
+            PhoneCallsCard(onTestCall)
         }
         if (includeLog) {
             item(key = "settings-log-label") { SectionLabel("Protocol log") }

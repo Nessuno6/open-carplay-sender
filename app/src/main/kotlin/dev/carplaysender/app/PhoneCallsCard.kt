@@ -7,20 +7,31 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.carplaysender.dashboard.style.CardGroup
 import dev.carplaysender.dashboard.style.ListRow
+import dev.carplaysender.dashboard.style.TickRow
+import dev.carplaysender.launcher.CarPreferences
+import dev.carplaysender.launcher.PHONE_CALLS
+import dev.carplaysender.launcher.PHONE_CALLS_HINT
 import dev.carplaysender.shizuku.ICarDisplayService
 import kotlinx.coroutines.launch
 
-/** Tries whether this phone could carry normal calls over CarPlay one day. */
+/** Whether normal calls use the car, and a test whether this phone allows it. */
 @Composable
-internal fun CallTestCard(test: suspend () -> Int?) {
+internal fun PhoneCallsCard(test: suspend () -> Int?) {
     val scope = rememberCoroutineScope()
     var running by remember { mutableStateOf(false) }
     var result by rememberSaveable { mutableStateOf<String?>(null) }
+    val preferences = CarPreferences.get(LocalContext.current)
+    val settings by preferences.settings.collectAsStateWithLifecycle()
     CardGroup {
+        TickRow(PHONE_CALLS, settings.phoneCalls, summary = PHONE_CALLS_HINT, setting = true) {
+            preferences.update { it.copy(phoneCalls = !it.phoneCalls) }
+        }
         ListRow(
-            title = if (running) "Testing the call…" else "Test a phone call",
+            title = if (running) "Testing the call…" else "Test whether your phone allows it",
             summary = when {
                 running -> "The other person keeps talking, then listens for beeps. This takes about 15 seconds"
                 else -> result ?: "Call someone, ask them to count aloud and then to say how many beeps they hear, and tap here. Nothing is recorded"

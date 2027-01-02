@@ -56,6 +56,8 @@ class CarAudioController(
     private val assistantHearsCar: () -> Boolean,
     /** False if notifications stay silent while the car is connected. */
     private val notificationSounds: () -> Boolean,
+    /** Whether normal phone calls use the car too. */
+    private val phoneCalls: () -> Boolean,
     private val log: (String) -> Unit
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -119,7 +121,7 @@ class CarAudioController(
             jobs += scope.launch { readNotificationSounds(next, choice.format) }
         }
         if (telephonyChoices.firstOrNull()?.supportsMic == true) {
-            jobs += scope.launch { monitorVoipCalls(next) }
+            jobs += scope.launch { monitorCalls(next) }
         }
         captureJobs = jobs
     }
@@ -697,40 +699,57 @@ class CarAudioController(
 
     /**
      * Routes confirmed VoIP calls (MODE_IN_COMMUNICATION settled after 700 ms, catching Wi-Fi
-     * calling too) over CarPlay type-100 telephony. Cellular calls (MODE_IN_CALL) stay on Bluetooth
-     * hands-free so a call is never left silent.
+     * calling too) over CarPlay type-100 telephony. Mobile calls (MODE_IN_CALL) go there only if the user wants
+     * it and they are not on a headset or the car's Bluetooth, so that a call is never left silent.
      */
-    private suspend fun monitorVoipCalls(svc: ICarDisplayService) {
+    private suspend fun monitorCalls(svc: ICarDisplayService) {
+        var refused = false
         while (scope.isActive && !closed) {
             if (audioManager.mode == AudioManager.MODE_IN_COMMUNICATION && activeVoiceChannel.get() == null) {
                 delay(CALL_MODE_SETTLE_MS)
                 if (audioManager.mode == AudioManager.MODE_IN_COMMUNICATION && activeVoiceChannel.get() == null) {
-                    mainChannel.speak { runVoipCallSession(svc) }
+                    mainChannel.speak { runCallSession(svc, mobile = false) }
+                }
+            }
+            if (audioManager.mode != AudioManager.MODE_IN_CALL) refused = false
+            if (!refused && mobileCallGoesToCar() && activeVoiceChannel.get() == null) {
+                delay(CALL_MODE_SETTLE_MS) // one over Wi-Fi changes its mode at once
+                if (mobileCallGoesToCar() && activeVoiceChannel.get() == null) {
+                    if (!runCatching { svc.canCarryCall() }.getOrDefault(false)) refused = true
+                    else mainChannel.speak { refused = !runCallSession(svc, mobile = true) }
                 }
             }
             delay(CALL_POLL_MS)
         }
     }
 
-    private suspend fun runVoipCallSession(svc: ICarDisplayService) {
-        val link = VoiceLink(svc, UID_PRESET_VOICE_COMMUNICATION)
+    private fun mobileCallGoesToCar() = PhoneCalls.goesToCar(audioManager.mode, audioManager.communicationDevice?.type, phoneCalls())
+
+    /** False if the call could not be brought to the car. */
+    private suspend fun runCallSession(svc: ICarDisplayService, mobile: Boolean): Boolean {
+        val name = if (mobile) "Phone call" else "VoIP call"
+        val downlink = if (mobile) CHANNEL_CALL else CHANNEL_VOIP_DOWNLINK
+        fun goesOn() = if (mobile) mobileCallGoesToCar() else audioManager.mode == AudioManager.MODE_IN_COMMUNICATION
+        val link = VoiceLink(svc, if (mobile) UID_PHONE_CALL else UID_PRESET_VOICE_COMMUNICATION)
+        var active = false
         var encoder: AudioFrameEncoder? = null
 
         try {
-            if (!link.open(telephonyChoices) || !link.hasMic) return
+            if (!link.open(telephonyChoices) || !link.hasMic) return false
             val fmt = link.format
             val stream = link.stream
-            val downlinkPfd = openCaptureSafely(svc, CHANNEL_VOIP_DOWNLINK, fmt.sampleRate, fmt.channels) ?: return
+            val downlinkPfd = openCaptureSafely(svc, downlink, fmt.sampleRate, fmt.channels) ?: return false
+            active = true
             encoder = AudioFrameEncoder(fmt) { frame -> stream.downlink.submitFrame(frame) }
             runCatching {
                 tellCar(phoneHasSound = true, inCall = true)
             }
-            log("VoIP call audio active (${fmt.codec}@${fmt.sampleRate}Hz)")
+            log("$name audio active (${fmt.codec}@${fmt.sampleRate}Hz)")
             var carMic = false
 
             val buf = ByteArray(fmt.samplesPerPacket * fmt.channels * 2)
             ParcelFileDescriptor.AutoCloseInputStream(downlinkPfd).use { input ->
-                while (scope.isActive && !closed && audioManager.mode == AudioManager.MODE_IN_COMMUNICATION) {
+                while (scope.isActive && !closed && goesOn()) {
                     val read = readFully(input, buf)
                     if (read <= 0) break
                     if (!carMic && link.micFrames > 0) {
@@ -743,18 +762,20 @@ class CarAudioController(
         } catch (_: CancellationException) {
             // Normal shutdown.
         } catch (e: Exception) {
-            log("VoIP call audio stopped: ${e.message}")
+            log("$name audio stopped: ${e.message}")
         } finally {
             encoder?.close()
             withContext(NonCancellable) { link.close() }
-            runCatching { svc.closeAudioCapture(CHANNEL_VOIP_DOWNLINK) }
+            runCatching { svc.closeAudioCapture(downlink) }
             runCatching {
                 withContext(NonCancellable) {
                     tellCar(phoneHasSound = true, inCall = false)
                 }
             }
-            log("VoIP call audio ended")
+            log("$name audio ended (microphone packets=${link.micFrames}, unusable=${link.unusablePackets})")
+            if (link.hasMic) log("The car's microphone heard: ${link.describeMic()}")
         }
+        return active
     }
 
     private suspend fun openCaptureSafely(
@@ -807,7 +828,7 @@ class CarAudioController(
         withContext(NonCancellable) {
             val svc = service
             stopReading(captureJobs) {
-                for (channel in listOf(CHANNEL_MEDIA, CHANNEL_PROMPTS, CHANNEL_VOIP_DOWNLINK, CHANNEL_ASSISTANT, CHANNEL_NOTIFICATIONS)) {
+                for (channel in listOf(CHANNEL_MEDIA, CHANNEL_PROMPTS, CHANNEL_VOIP_DOWNLINK, CHANNEL_ASSISTANT, CHANNEL_NOTIFICATIONS, CHANNEL_CALL)) {
                     runCatching { svc?.closeAudioCapture(channel) }
                 }
             }
@@ -834,6 +855,8 @@ class CarAudioController(
         const val CHANNEL_VOIP_DOWNLINK = 2
         const val CHANNEL_ASSISTANT = 3
         const val CHANNEL_NOTIFICATIONS = 4
+        const val CHANNEL_CALL = 5
+        const val UID_PHONE_CALL = -2
         const val UID_PRESET_VOICE_COMMUNICATION = -1
 
         const val VOCODER_INFO = "vocoderInfo"

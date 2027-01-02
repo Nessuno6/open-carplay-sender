@@ -362,7 +362,7 @@ Each kind of sound has its own stream, opened with SETUP when it starts and clos
 | 100 | `speechRecognition` | Assistant, with the car's microphone | 240 |
 | 100 | `telephony` | Internet calls, with the car's microphone | 240 |
 
-If the car offers no suitable 101 or 102 stream, type 100 is used for prompts or media instead. Normal mobile calls are not sent over CarPlay. They stay on the car's Bluetooth hands-free.
+If the car offers no suitable 101 or 102 stream, type 100 is used for prompts or media instead. Normal mobile calls use type 100 `telephony` too if the user turns that on. Otherwise, and whenever they are on a headset or the car's Bluetooth, they stay where they are. Emergency calls are never touched.
 
 ### Opening a stream
 
@@ -401,9 +401,9 @@ Both directions use the same layout, with one audio frame per packet:
 | Tag | 16 | |
 | Counter | 8 | Little-endian, starts at 0. It is also the nonce |
 
-For music, only bytes 4 to 11 of the header, the timestamp and SSRC, are authenticated. Speech (types 100 and 101) is signed with the **whole header** for receivers below AirPlay 500, and from then on as the car's microphone signs: a Mini (280) and a BYD (450) sign their microphone so, and the Mini played no speech that was signed like music. Signed with the whole header it stayed silent too, so something else is missing there, and how it wants its speech signed is unknown. The timestamp counts samples at the format's own rate. The app uses the stream type as payload type, which is **Assumed** to be right for real cars.
+For music, only bytes 4 to 11 of the header, the timestamp and SSRC, are authenticated. Speech (types 100 and 101) is signed with the **whole header** for receivers below AirPlay 500, and from then on as the car's microphone signs: a Mini (280) and a BYD (450) sign their microphone so, and the Mini played no speech that was signed like music. Signed with the whole header, calls on type 100 were heard in the Mini, in both directions. Type 101 stayed silent there either way. The timestamp counts samples at the format's own rate. The app uses the stream type as payload type, which is **Assumed** to be right for real cars.
 
-**Speech that is accepted but not heard.** A Mini answers the SETUP of types 100 and 101 with 200 and a `dataPort`, but without the `controlPort` it gives for music. It lists them with a `sampleTime` in its answers to `/feedback`, yet nothing was heard. For receivers below AirPlay 500 the app therefore mixes announcements and the assistant's answers into the music stream. Status: **Unit-tested**, and tried in no car yet.
+**Announcements that are accepted but not heard.** A Mini answers the SETUP of type 101 with 200 and a `dataPort`, but without the `controlPort` it gives for music. It lists the stream with a `sampleTime` in its answers to `/feedback`, yet nothing was heard. Type 100 gets no `controlPort` either, but works for calls. For receivers below AirPlay 500 the app therefore mixes announcements and the assistant's answers into the music stream. Status: **Unit-tested**. In a Mini the assistant's answer went out this way; navigation is not confirmed yet.
 
 If the car gave a `controlPort`, the app also sends it a 20-byte timing packet once a second: `80 D4` (`90 D4` the first time), sequence, RTP time, NTP time, next RTP time. Whether any car needs this is unknown.
 

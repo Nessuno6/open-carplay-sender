@@ -30,11 +30,19 @@ internal class CarAudioBridge(private val shell: Context) {
     private val captures = HashMap<Int, CaptureSession>()
     private var micInjection: MicInjectionSession? = null
     private var identityInstalled = false
+    private val call = CallAudio(shell)
+
+    init {
+        call.restorePhoneMicrophone() // in case an earlier service died during a call
+    }
 
     @Synchronized
     fun openCapture(channel: Int, sampleRate: Int, channels: Int): ParcelFileDescriptor = asShell {
         closeCapture(channel)
         ensureShellIdentity()
+        if (channel == CHANNEL_CALL) {
+            return@asShell startCapture(channel, sampleRate, channels, { call.openFromCaller(sampleRate, channels) }, {})
+        }
 
         val usages = when (channel) {
             CHANNEL_MEDIA -> intArrayOf(
@@ -84,22 +92,26 @@ internal class CarAudioBridge(private val shell: Context) {
 
         val mix = buildAudioMix(rule, format, ROUTE_FLAG_LOOP_BACK, persistent = false)
         val policy = registerPolicy(mix)
+        startCapture(channel, sampleRate, channels, { createRecordSink(policy, mix) }, { unregisterPolicy(policy) })
+    }
+
+    private fun startCapture(channel: Int, sampleRate: Int, channels: Int, create: () -> AudioRecord, release: () -> Unit): ParcelFileDescriptor {
         val pipe = ParcelFileDescriptor.createPipe()
         val readEnd = pipe[0]
         val writeEnd = pipe[1]
 
         val session = try {
-            CaptureSession(channel, policy, mix, writeEnd, sampleRate, channels)
+            CaptureSession(channel, create, release, writeEnd, sampleRate, channels)
         } catch (e: Throwable) {
             runCatching { readEnd.close() }
             runCatching { writeEnd.close() }
-            unregisterPolicy(policy)
+            release()
             throw e
         }
         captures[channel] = session
         session.start()
         ServiceLog.i(TAG, "Started audio capture ch=$channel at ${sampleRate}Hz ${channels}ch")
-        readEnd
+        return readEnd
     }
 
     @Synchronized
@@ -124,6 +136,13 @@ internal class CarAudioBridge(private val shell: Context) {
     fun openMicInjection(uid: Int, sampleRate: Int, channels: Int): ParcelFileDescriptor = asShell {
         closeMicInjection()
         ensureShellIdentity()
+        if (uid == UID_PHONE_CALL) {
+            val restore = call::restorePhoneMicrophone
+            return@asShell startMic(uid, sampleRate, channels, { call.openToCaller(sampleRate, channels) }, restore, restore) {
+                call.keepPhoneMicrophoneOff()
+                !call.isMutedByUser
+            }
+        }
 
         val ruleBuilder = newMixingRuleBuilder(MIX_ROLE_INJECTOR)
         if (uid >= 0) {
@@ -150,22 +169,30 @@ internal class CarAudioBridge(private val shell: Context) {
 
         val mix = buildAudioMix(rule, format, ROUTE_FLAG_LOOP_BACK, persistent = true)
         val policy = registerPolicy(mix)
+        startMic(uid, sampleRate, channels, { createTrackSource(policy, mix) }, { unregisterPolicy(policy) })
+    }
+
+    /** @param mayBeHeard asked several times a second; while it is false, silence is sent instead */
+    private fun startMic(
+        uid: Int, sampleRate: Int, channels: Int, create: () -> AudioTrack, release: () -> Unit,
+        beforeStop: () -> Unit = {}, mayBeHeard: () -> Boolean = { true }
+    ): ParcelFileDescriptor {
         val pipe = ParcelFileDescriptor.createPipe()
         val readEnd = pipe[0]
         val writeEnd = pipe[1]
 
         val session = try {
-            MicInjectionSession(policy, mix, readEnd, sampleRate, channels)
+            MicInjectionSession(create, release, beforeStop, mayBeHeard, readEnd, sampleRate, channels)
         } catch (e: Throwable) {
             runCatching { readEnd.close() }
             runCatching { writeEnd.close() }
-            unregisterPolicy(policy)
+            release()
             throw e
         }
         micInjection = session
         session.start()
         ServiceLog.i(TAG, "Started mic injection uid=$uid at ${sampleRate}Hz ${channels}ch")
-        writeEnd
+        return writeEnd
     }
 
     @Synchronized
@@ -178,6 +205,7 @@ internal class CarAudioBridge(private val shell: Context) {
     fun closeAll() {
         captures.keys.toList().forEach(::closeCapture)
         closeMicInjection()
+        call.restorePhoneMicrophone() // now, because this process is about to end
     }
 
     /**
@@ -284,8 +312,8 @@ internal class CarAudioBridge(private val shell: Context) {
 
     private inner class CaptureSession(
         private val channel: Int,
-        private val policy: Any,
-        private val mix: Any,
+        private val create: () -> AudioRecord,
+        private val release: () -> Unit,
         private val writeEnd: ParcelFileDescriptor,
         sampleRate: Int,
         channels: Int
@@ -293,7 +321,7 @@ internal class CarAudioBridge(private val shell: Context) {
         private val running = AtomicBoolean(true)
         // Match r_submix's 1024-frame period for media, or 20ms chunks for voice/prompts.
         private val chunkBytes = (if (channel == CHANNEL_MEDIA) 1024 else sampleRate / 50) * channels * 2
-        @Volatile private var record: AudioRecord = createRecordSink(policy, mix)
+        @Volatile private var record: AudioRecord = create()
         private var worker: Thread? = null
 
         fun start() {
@@ -316,7 +344,7 @@ internal class CarAudioBridge(private val shell: Context) {
                                 if (!running.get()) break
                                 Thread.sleep(250)
                                 if (!running.get()) break
-                                record = createRecordSink(policy, mix)
+                                record = create()
                                 record.startRecording()
                             }
                         }
@@ -329,7 +357,7 @@ internal class CarAudioBridge(private val shell: Context) {
                     runCatching { record.stop() }
                     runCatching { record.release() }
                     runCatching { out.close() }
-                    unregisterPolicy(policy)
+                    release()
                 }
             }
         }
@@ -343,8 +371,10 @@ internal class CarAudioBridge(private val shell: Context) {
     }
 
     private inner class MicInjectionSession(
-        private val policy: Any,
-        private val mix: Any,
+        private val create: () -> AudioTrack,
+        private val release: () -> Unit,
+        private val beforeStop: () -> Unit,
+        private val mayBeHeard: () -> Boolean,
         private val readEnd: ParcelFileDescriptor,
         sampleRate: Int,
         channels: Int
@@ -353,7 +383,7 @@ internal class CarAudioBridge(private val shell: Context) {
         private val frameBytes = (sampleRate / 50) * channels * 2 // 20 ms chunk
         private val silence = ByteArray(frameBytes)
         private val queue = ArrayBlockingQueue<ByteArray>(8)
-        @Volatile private var track: AudioTrack = createTrackSource(policy, mix)
+        @Volatile private var track: AudioTrack = create()
         private var readerThread: Thread? = null
         private var writerThread: Thread? = null
 
@@ -384,11 +414,15 @@ internal class CarAudioBridge(private val shell: Context) {
             writerThread = thread(name = "car-mic-write", isDaemon = true) {
                 try {
                     track.play()
+                    var pieces = 0
+                    var heard = true
                     while (running.get()) {
+                        if (pieces++ % CHECK_EVERY == 0) heard = mayBeHeard()
                         // Keep feeding silence on gaps >100 ms so Android never times out the
                         // submix injector (~500 ms) and falls back to the phone's microphone.
                         val data = queue.poll(STARVE_GUARD_MS, TimeUnit.MILLISECONDS) ?: silence
-                        val written = track.write(data, 0, data.size)
+                        val sound = if (heard) data else silence
+                        val written = track.write(sound, 0, sound.size)
                         if (written < 0) {
                             ServiceLog.w(TAG, "AudioTrack mic write returned $written; recreating source")
                             runCatching { track.stop() }
@@ -396,7 +430,7 @@ internal class CarAudioBridge(private val shell: Context) {
                             if (!running.get()) break
                             Thread.sleep(100)
                             if (!running.get()) break
-                            track = createTrackSource(policy, mix)
+                            track = create()
                             track.play()
                         }
                     }
@@ -407,13 +441,14 @@ internal class CarAudioBridge(private val shell: Context) {
                 } finally {
                     runCatching { track.stop() }
                     runCatching { track.release() }
-                    unregisterPolicy(policy)
+                    release()
                 }
             }
         }
 
         fun stop() {
             if (!running.getAndSet(false)) return
+            beforeStop() // as stopping the player can take long
             runCatching { readEnd.close() }
             runCatching { track.stop() }
             readerThread?.interrupt()
@@ -435,6 +470,11 @@ internal class CarAudioBridge(private val shell: Context) {
         const val CHANNEL_VOIP_DOWNLINK = 2
         const val CHANNEL_ASSISTANT = 3
         const val CHANNEL_NOTIFICATIONS = 4
+        const val CHANNEL_CALL = 5
+        /** In place of an app's uid: speaks into the mobile call. */
+        const val UID_PHONE_CALL = -2
+        /** Pieces of 20 ms between two looks at the Mute button. */
+        private const val CHECK_EVERY = 10
 
         private val ASSISTANTS = listOf("com.google.android.googlequicksearchbox", "com.google.android.apps.bard", "com.samsung.android.bixby.agent")
 

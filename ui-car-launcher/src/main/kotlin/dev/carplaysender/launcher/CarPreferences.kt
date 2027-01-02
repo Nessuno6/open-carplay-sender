@@ -40,6 +40,8 @@ data class CarSettings(
     val assistantHearsCar: Boolean = true,
     /** Play the sounds of notifications in the car. Otherwise they are silent while it is connected. */
     val notificationSounds: Boolean = false,
+    /** Carry normal phone calls over CarPlay, unless they are on Bluetooth. New, so the user has to ask for it. */
+    val phoneCalls: Boolean = false,
     val keyboard: CarKeyboard = CarKeyboard.ON_SCREEN,
     /** The sky behind the greeting. Off until the user wants it, because it needs the phone's position. */
     val weather: Boolean = false,
@@ -54,6 +56,9 @@ const val MICROPHONE_HINT = "Choose the phone's if the assistant does not hear y
 
 const val NOTIFICATION_SOUNDS = "Notification sounds"
 const val NOTIFICATION_SOUNDS_HINT = "Without this, notifications make no sound while your car is connected, and the music stays as loud as it is"
+
+const val PHONE_CALLS = "Phone calls over CarPlay"
+const val PHONE_CALLS_HINT = "Normal calls use the car's speakers and microphone. Calls on Bluetooth stay there, and emergency calls stay on the phone"
 
 val STYLE_CHOICES = listOf(AppStyle.ONE_UI to "One UI", AppStyle.EXPRESSIVE to "M3 Expressive")
 
@@ -76,6 +81,7 @@ class CarPreferences private constructor(private val prefs: SharedPreferences) {
             assistantOverApps = prefs.getBoolean("assistant_over_apps", true),
             assistantHearsCar = prefs.getBoolean("assistant_hears_car", true),
             notificationSounds = prefs.getBoolean("notification_sounds", false),
+            phoneCalls = prefs.getBoolean("phone_calls", false),
             keyboard = CarKeyboard.entries.firstOrNull { it.name == prefs.getString("keyboard", null) } ?: CarKeyboard.ON_SCREEN,
             weather = prefs.getBoolean("weather", false),
             look = CarLook.entries.firstOrNull { it.name == prefs.getString("look", null) } ?: CarLook.AUTO,
@@ -92,7 +98,7 @@ class CarPreferences private constructor(private val prefs: SharedPreferences) {
             .putBoolean("messages", next.messages).putBoolean("group_messages", next.groupMessages)
             .putBoolean("message_preview", next.messagePreview).putString("replies", next.replies.joinToString("\n"))
             .putString("combos", next.combos.joinToString("\n") { it.encode() }).putBoolean("assistant_over_apps", next.assistantOverApps)
-            .putBoolean("assistant_hears_car", next.assistantHearsCar).putBoolean("notification_sounds", next.notificationSounds)
+            .putBoolean("assistant_hears_car", next.assistantHearsCar).putBoolean("notification_sounds", next.notificationSounds).putBoolean("phone_calls", next.phoneCalls)
             .putString("assistant", next.assistant).putString("keyboard", next.keyboard.name).putBoolean("weather", next.weather).putString("look", next.look.name).putString("style", next.style.name).apply()
     }
 

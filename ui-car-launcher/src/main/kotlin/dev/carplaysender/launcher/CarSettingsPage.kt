@@ -80,6 +80,11 @@ internal fun CarSettingsPage(host: CarLauncherHost, catalog: AppCatalog?) {
                     preferences.update { it.copy(notificationSounds = !it.notificationSounds) }
                 }
             }
+            item(key = "phone-calls") {
+                Tick(PHONE_CALLS, settings.phoneCalls, PHONE_CALLS_HINT, setting = true) {
+                    preferences.update { it.copy(phoneCalls = !it.phoneCalls) }
+                }
+            }
             item(key = "keyboard") {
                 Options("Keyboard", CarKeyboard.entries.map { it to it.label }, settings.keyboard, hint = settings.keyboard.about) { keyboard ->
                     preferences.update { it.copy(keyboard = keyboard) }

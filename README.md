@@ -117,9 +117,7 @@ If it still fails or asks to restart, open **Settings → Diagnostics → Report
 
 **Not confirmed yet**
 
-- Going back to a Mini's own screen and returning to CarPlay
-- Internet calls, such as WhatsApp, through the car
-- Normal phone calls over the car's Bluetooth while CarPlay runs
+- Normal phone calls through CarPlay, which you turn on under **Settings → Phone calls over CarPlay**. The sound goes only between your phone and the car; nothing is recorded
 - Assistants while the phone is locked
 - Other BMW and Mini units (NBT Evo, EntryNav2)
 
@@ -131,7 +129,7 @@ If it still fails or asks to restart, open **Settings → Diagnostics → Report
 
 **Maybe later**
 
-- Normal phone calls through CarPlay. The app leaves them to the car's Bluetooth for now, because Android makes it hard to send your voice from the car's microphone into a phone call.
+- Normal phone calls through CarPlay on more phones. A Galaxy S25 Ultra allows it; each phone is different, so the settings have a test.
 
 **Not planned**
 

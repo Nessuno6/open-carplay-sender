@@ -4,12 +4,10 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
-import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
-import android.os.Build
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -19,6 +17,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 @SuppressLint("MissingPermission") // the shell user has them
 internal class CallTest(private val context: Context) {
     private val audio = context.getSystemService(AudioManager::class.java)
+    private val call = CallAudio(context)
     private val running = AtomicBoolean(false)
 
     /** Takes about 15 seconds. Returns the flags of [ICarDisplayService.testCall]. */
@@ -30,19 +29,19 @@ internal class CallTest(private val context: Context) {
             val outputs = audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
             val toCall = outputs.firstOrNull { it.type == AudioDeviceInfo.TYPE_TELEPHONY }
             val fromCall = audio.getDevices(AudioManager.GET_DEVICES_INPUTS).any { it.type == AudioDeviceInfo.TYPE_TELEPHONY }
-            val interceptable = runCatching { AudioManager::class.java.getMethod("isPstnCallAudioInterceptable").invoke(audio) }.getOrElse { "unknown" }
+            val interceptable = runCatching { call.isInterceptable().toString() }.getOrElse { "unknown" }
             say("mode $mode, telephony output ${toCall != null}, telephony input $fromCall, interceptable $interceptable, call on device type ${audio.communicationDevice?.type}")
 
             var result = 0
-            val redirect = if (mode == AudioManager.MODE_IN_CALL) REDIRECT_MOBILE else REDIRECT_INTERNET
+            val redirect = if (mode == AudioManager.MODE_IN_CALL) CallAudio.MOBILE else CallAudio.INTERNET
             if (listen("redirection", MediaRecorder.AudioSource.VOICE_DOWNLINK, redirect)) result = result or ICarDisplayService.CALL_TEST_HEARD
             if (listen("downlink", MediaRecorder.AudioSource.VOICE_DOWNLINK, null)) result = result or ICarDisplayService.CALL_TEST_HEARD
             if (listen("whole call", MediaRecorder.AudioSource.VOICE_CALL, null)) result = result or ICarDisplayService.CALL_TEST_HEARD
 
-            if (beep(1, "redirection", attributes(USAGE_CALL_ASSISTANT), redirect, null)) result = result or ICarDisplayService.CALL_TEST_ONE_BEEP
+            if (beep(1, "redirection", null, redirect, null)) result = result or ICarDisplayService.CALL_TEST_ONE_BEEP
             Thread.sleep(PAUSE_MS)
             if (toCall == null) return result
-            val voice = attributes(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+            val voice = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
             if (beep(2, "telephony output", voice, null, toCall)) result = result or ICarDisplayService.CALL_TEST_TWO_BEEPS
             Thread.sleep(PAUSE_MS)
             val wasMuted = audio.isMicrophoneMute
@@ -62,10 +61,7 @@ internal class CallTest(private val context: Context) {
     private fun listen(way: String, source: Int, redirect: Int?): Boolean {
         var record: AudioRecord? = null
         return try {
-            val format = AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT).setSampleRate(RATE).setChannelMask(AudioFormat.CHANNEL_IN_MONO).build()
-            val builder = AudioRecord.Builder().setContext(context).setAudioSource(source).setAudioFormat(format)
-            if (redirect != null) setRedirection(builder, redirect)
-            val open = builder.build().also { record = it }
+            val open = call.openFromCaller(RATE, 1, redirect, source).also { record = it }
             open.startRecording()
             val frame = ShortArray(RATE / 50)
             val loudness = Loudness()
@@ -86,15 +82,11 @@ internal class CallTest(private val context: Context) {
     }
 
     /** True if Android took the sound. Only the other person can tell whether it arrived. */
-    private fun beep(times: Int, way: String, attributes: AudioAttributes, redirect: Int?, device: AudioDeviceInfo?): Boolean {
+    private fun beep(times: Int, way: String, attributes: AudioAttributes?, redirect: Int?, device: AudioDeviceInfo?): Boolean {
         var track: AudioTrack? = null
         return try {
             val sound = Loudness.beeps(times, RATE)
-            val format = AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT).setSampleRate(RATE).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build()
-            val builder = AudioTrack.Builder().setAudioAttributes(attributes).setAudioFormat(format)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) builder.setContext(context)
-            if (redirect != null) setRedirection(builder, redirect)
-            val open = builder.build().also { track = it }
+            val open = (if (attributes == null) call.openToCaller(RATE, 1, redirect) else call.openToCaller(RATE, 1, redirect, attributes)).also { track = it }
             if (device != null) check(open.setPreferredDevice(device)) { "the output was refused" }
             open.play()
             val written = open.write(sound, 0, sound.size)
@@ -110,17 +102,6 @@ internal class CallTest(private val context: Context) {
         }
     }
 
-    private fun attributes(usage: Int): AudioAttributes {
-        val builder = AudioAttributes.Builder().setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-        if (usage == USAGE_CALL_ASSISTANT) AudioAttributes.Builder::class.java.getMethod("setSystemUsage", Int::class.java).invoke(builder, usage)
-        else builder.setUsage(usage)
-        return builder.build()
-    }
-
-    private fun setRedirection(builder: Any, mode: Int) {
-        builder.javaClass.getMethod("setCallRedirectionMode", Int::class.java).invoke(builder, mode)
-    }
-
     private fun reason(e: Exception) = ((e as? java.lang.reflect.InvocationTargetException)?.targetException ?: e).toString().take(200)
 
     private fun say(what: String) = ServiceLog.i("CallTest", what)
@@ -131,9 +112,5 @@ internal class CallTest(private val context: Context) {
         const val PAUSE_MS = 1_200L
         /** Until what was written has also been played. */
         const val DRAIN_MS = 400L
-        // Of AudioManager and AudioAttributes, where they are hidden.
-        const val REDIRECT_MOBILE = 1
-        const val REDIRECT_INTERNET = 2
-        const val USAGE_CALL_ASSISTANT = 17
     }
 }

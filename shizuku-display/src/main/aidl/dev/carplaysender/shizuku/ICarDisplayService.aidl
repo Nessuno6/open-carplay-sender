@@ -61,7 +61,7 @@ interface ICarDisplayService {
     @nullable MediaSession.Token mediaSession() = 9;
 
     /**
-     * Registers a LOOP_BACK audio capture policy for [channel] (0=media, 1=prompts, 2=voip, 3=anything else an assistant plays, 4=notifications) and
+     * Registers a LOOP_BACK audio capture policy for [channel] (0=media, 1=prompts, 2=voip, 3=anything else an assistant plays, 4=notifications, 5=the other person in a mobile call) and
      * returns the read end of a pipe carrying 16-bit LE PCM at [sampleRate] Hz with [channels].
      */
     @nullable ParcelFileDescriptor openAudioCapture(int channel, int sampleRate, int channels) = 12;
@@ -145,6 +145,9 @@ interface ICarDisplayService {
      * 15 seconds. Returns CALL_TEST_NO_CALL, CALL_TEST_BUSY, or which of the others are true, added up.
      */
     int testCall() = 31;
+
+    /** Whether a mobile call is going on whose sound may go to the car. Never true for an emergency call. */
+    boolean canCarryCall() = 32;
 
     const int CALL_TEST_NO_CALL = -1;
     const int CALL_TEST_BUSY = -2;

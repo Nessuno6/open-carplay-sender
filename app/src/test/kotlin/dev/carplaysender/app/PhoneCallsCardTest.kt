@@ -4,7 +4,7 @@ import dev.carplaysender.shizuku.ICarDisplayService
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-class CallTestCardTest {
+class PhoneCallsCardTest {
     @Test
     fun saysWhatHappened() {
         assertTrue("Shizuku" in describeCallTest(null))
