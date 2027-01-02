@@ -103,9 +103,21 @@ internal class CarAudioBridge(private val shell: Context) {
     }
 
     @Synchronized
-    fun closeCapture(channel: Int): Unit = asShell {
-        captures.remove(channel)?.stop()
-        Unit
+    fun closeCapture(channel: Int) {
+        captures.remove(channel)?.let { stopSoon("capture ch=$channel", it::stop) }
+    }
+
+    /**
+     * Android can take many seconds to stop a recorder or player, for instance right after a call, and until then
+     * the app would neither play music nor tell the car that the call is over.
+     */
+    private fun stopSoon(what: String, stop: () -> Unit) {
+        thread(name = "car-audio-stop", isDaemon = true) {
+            val started = System.nanoTime()
+            stop()
+            val tookMs = (System.nanoTime() - started) / 1_000_000
+            if (tookMs > 1_000) ServiceLog.w(TAG, "Stopping $what took $tookMs ms")
+        }
     }
 
     @Synchronized
@@ -157,15 +169,14 @@ internal class CarAudioBridge(private val shell: Context) {
     }
 
     @Synchronized
-    fun closeMicInjection() = asShell {
-        micInjection?.stop()
+    fun closeMicInjection() {
+        micInjection?.let { stopSoon("the car's microphone", it::stop) }
         micInjection = null
     }
 
     @Synchronized
-    fun closeAll() = asShell {
-        captures.values.toList().forEach { it.stop() }
-        captures.clear()
+    fun closeAll() {
+        captures.keys.toList().forEach(::closeCapture)
         closeMicInjection()
     }
 

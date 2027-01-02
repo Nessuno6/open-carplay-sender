@@ -366,6 +366,7 @@ class CarAudioController(
     }
 
     private suspend fun runPromptLoop(svc: ICarDisplayService, choice: AudioStreamChoice) {
+        var lastAnnouncedMs = 0L
         val fmt = choice.format
         val pfd = openCaptureSafely(svc, CHANNEL_PROMPTS, fmt.sampleRate, fmt.channels) ?: return
         val chunkBytes = fmt.samplesPerPacket * fmt.channels * 2
@@ -401,6 +402,10 @@ class CarAudioController(
                     if (audible) lastAudibleMs = now
                     ducking?.onPrompt(now, audible)
                     if (spoken != null) {
+                        if (audible) {
+                            if (now - lastAnnouncedMs > ANNOUNCEMENT_GAP_MS) log("Something is said, together with the music")
+                            lastAnnouncedMs = now
+                        }
                         if (audible || now - lastAudibleMs < PROMPT_TAIL_MS) spoken.add(buf, read, now)
                         continue
                     }
@@ -840,6 +845,7 @@ class CarAudioController(
         const val VOICE_LATENCY_MS = 240
         const val MEDIA_IDLE_TEARDOWN_MS = 2_500L
         const val PROMPT_TAIL_MS = 600L
+        const val ANNOUNCEMENT_GAP_MS = 3_000L
         /** Cars start recording up to half a second after the stream opens. */
         const val CAR_MIC_WAIT_MS = 1_000L
         const val ASSISTANT_READY_MS = 4_000L

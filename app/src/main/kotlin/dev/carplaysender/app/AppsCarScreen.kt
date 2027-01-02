@@ -118,7 +118,7 @@ class AppsCarScreen(
     private val mutex = Mutex()
     private lateinit var layout: CarLayout
     private var gap = 0
-    private val placed = mutableSetOf<Int>()
+    private val placer = WindowPlacer()
     @Volatile private var fraction = 0.5f
     /** The second app's part of what it shares with the third. */
     @Volatile private var side = 0.5f
@@ -478,15 +478,15 @@ class AppsCarScreen(
         window(home)?.let { if (it.bounds != layout.content) display.resize(it, layout.content) }
     }
 
-    /** Apps open windows by themselves too, wherever Android puts them. Corrected once each, so that no app and we fight over it. */
+    /** Apps open windows by themselves too, wherever Android puts them. */
     private suspend fun placeNewWindows(windows: List<CarWindow>) {
         val split = _state.value.split
         for (window in windows) {
-            if (!placed.add(window.taskId) || window.isStayed) continue
+            if (!placer.needsPlace(window.taskId, outside = !layout.content.contains(window.bounds)) || window.isStayed) continue
             val bounds = split?.let { layout.split(it, fraction, gap, side).of(it, window.app) } ?: layout.content
             if (window.bounds != bounds) display.resize(window, bounds)
         }
-        placed.retainAll(display.windows().map { it.taskId }.toSet())
+        placer.keepOnly(display.windows().map { it.taskId }.toSet())
     }
 
     override fun open(packageName: String) = act("open $packageName") { openFull(packageName) }

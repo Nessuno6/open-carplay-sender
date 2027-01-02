@@ -321,6 +321,15 @@ class CarDisplayService(private val base: Context) : ICarDisplayService.Stub() {
     private val windowMode = if (picturesFollow) WINDOWING_MODE_FREEFORM else WINDOWING_MODE_MULTI_WINDOW
 
     private fun place(task: ActivityManager.RunningTaskInfo, bounds: Rect) {
+        if (picturesFollow && !hasOwnPlace(task)) {
+            // Android does not resize a full-screen window, and does not say so. WhatsApp's call screen opens as one.
+            try {
+                changeWindows(listOf(WindowChange(task, windowMode, bounds, toTop = false)))
+                ServiceLog.i(TAG, "Gave ${task.component?.packageName} a window of its own at $bounds")
+                return
+            } catch (e: NoSuchMethodException) { // then the usual way is all there is
+            }
+        }
         if (picturesFollow) return resizeTask(task.taskId, bounds)
         if (boundsOf(task) == bounds && hasOwnPlace(task)) return
         try {
