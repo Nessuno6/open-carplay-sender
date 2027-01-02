@@ -74,6 +74,19 @@ class LogRedactorTest {
                 """.trimIndent()
             )
         )
+        assertEquals(
+            "focus <APP-1>, then <APP-1> and <APP-1>; file /data/app/<APP-1>-xY1==/base.apk; kept dev.carplaysender.app/.MainActivity",
+            LogRedactor.redact(
+                "focus com.spotify.music/com.spotify.music.MainActivity, then com.spotify.music/.SpotifyMainActivity and com.spotify.music; " +
+                    "file /data/app/com.spotify.music-xY1==/base.apk; kept dev.carplaysender.app/.MainActivity"
+            )
+        )
+        assertEquals(
+            "07-01 10:00:00.001 MUSIC info <NAME-1> is paused (last touch in the car 285 ms ago)\n07-01 10:00:00.002 MUSIC info <NAME-1> plays (no touch in the car yet)",
+            LogRedactor.redact(
+                "07-01 10:00:00.001 MUSIC info Spotify is paused (last touch in the car 285 ms ago)\n07-01 10:00:00.002 MUSIC info Spotify plays (no touch in the car yet)"
+            )
+        )
         val harmless = "Launched dev.carplaysender.app on 11, asked com.google.android.googlequicksearchbox; java.io.IOException at " +
             "androidx.compose.ui.Foo.bar, v0.3.0-beta.14, AirPlay 320.17.6, 192.168.1.101:7000, <NAME-1>._airplay._tcp.local, Host=carplay-sender.local."
         assertEquals(harmless, LogRedactor.redact(harmless))

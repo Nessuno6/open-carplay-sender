@@ -193,7 +193,7 @@ class CarPlayCtrlAdvertiser(
         val gwAddr = gatewayHost?.let { runCatching { InetAddress.getByName(it) }.getOrNull() }
 
         val sock = try {
-            MulticastSocket(null).apply {
+            MulticastSocket(null).closedOnFailure { it.run {
                 reuseAddress = true
                 bind(InetSocketAddress(MdnsProbe.MDNS_PORT))
                 runCatching { network?.bindSocket(this) }
@@ -206,7 +206,7 @@ class CarPlayCtrlAdvertiser(
                     joinGroup(mcastAddr)
                 }
                 soTimeout = 400
-            }
+            } }
         } catch (t: Throwable) {
             log.info("CTRL", "UDP mDNS responder bind failed: ${t.javaClass.simpleName}: ${t.message}")
             // Still send unsolicited announcements from an ephemeral UDP socket.

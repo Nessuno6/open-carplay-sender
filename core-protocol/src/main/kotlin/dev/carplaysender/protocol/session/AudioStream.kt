@@ -21,7 +21,9 @@ class AudioDownlinkStream(
     val streamType: Int,
     val format: AudioFormatSpec,
     private val ssrc: Int,
-    private val clock: MediaClock
+    private val clock: MediaClock,
+    /** Asked for every packet, because the car's microphone may show only later how the car wants it. */
+    private val signWholeHeader: () -> Boolean = { false }
 ) {
     private class Frame(val payload: ByteArray, val samples: Int)
 
@@ -54,7 +56,8 @@ class AudioDownlinkStream(
                     timestamp = rtpTime,
                     ssrc = ssrc,
                     counter = counter++,
-                    payload = frame.payload
+                    payload = frame.payload,
+                    signWholeHeader = signWholeHeader()
                 )
                 sequence = (sequence + 1) and 0xFFFF
                 timestamp += frame.samples

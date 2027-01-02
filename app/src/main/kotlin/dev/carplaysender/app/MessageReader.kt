@@ -64,10 +64,13 @@ class MessageReader(private val context: Context) : AutoCloseable {
         engine?.let { return it }
         val ready = CompletableDeferred<Int>()
         val created = withContext(Dispatchers.Main) { TextToSpeech(context) { ready.complete(it) } }
-        if (withTimeoutOrNull(START_MS) { ready.await() } != TextToSpeech.SUCCESS) {
-            created.shutdown()
-            return null
+        var usable = false
+        try {
+            usable = withTimeoutOrNull(START_MS) { ready.await() } == TextToSpeech.SUCCESS
+        } finally {
+            if (!usable) created.shutdown() // also if nobody waits for it any more
         }
+        if (!usable) return null
         created.setAudioAttributes(attributes)
         engine = created
         return created

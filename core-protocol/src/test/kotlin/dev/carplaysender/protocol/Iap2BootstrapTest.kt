@@ -408,10 +408,11 @@ class Iap2BootstrapTest {
             )
             expect(0x5702)
             expect(0x4E0D)
+            assertEquals("02:00:00:AA:BB:CC", expect(0x4E0E).param(0)!!.asUtf8String())
             expect(0x5702)
             send(0x5703, text(1, "NISSAN"), text(2, "secret123"))
             Thread.sleep(200)
-        }, { Iap2Bootstrap(it, wifiRequestRepeatMs = 100L) { } }) { it.negotiateWifi().wifi }
+        }, { Iap2Bootstrap(it, wifiRequestRepeatMs = 100L, bluetoothAddress = { "02:00:00:AA:BB:CC" }) { } }) { it.negotiateWifi().wifi }
         assertEquals("NISSAN", wifi.ssid)
     }
 

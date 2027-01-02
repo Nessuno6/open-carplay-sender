@@ -376,7 +376,7 @@ class SenderController(
         }
         try {
             _stage.value = SessionStage.BluetoothIap2("Setting up with $unitName")
-            val bootstrap = Iap2Bootstrap(link, store.identity.id, nowPlaying, deviceName(), protocolLog)
+            val bootstrap = Iap2Bootstrap(link, store.identity.id, nowPlaying, deviceName(), { resolvePhoneBluetoothAddress().first }, protocolLog)
             val initial = bootstrap.negotiateWifi()
             coroutineScope {
                 val service = launch {
@@ -429,6 +429,7 @@ class SenderController(
         phoneBtMac: String,
         phoneBtMacIsReal: Boolean
     ) {
+        val joined = _stage.value
         val passiveAirPlay = java.util.concurrent.CopyOnWriteArrayList<MdnsProbe.ResolvedService>()
         val ctrlAdvertiser: CarPlayCtrlAdvertiser? = runCatching {
             network.startCarPlayCtrlAdvertiser(
@@ -482,6 +483,7 @@ class SenderController(
 
                 for (candidate in candidates) {
                     protocolLog.info("SESSION", "Connecting to ${candidate.host}:${candidate.port} (${candidate.source})")
+                    _stage.value = joined // an earlier address may have got further, which would pass for this one's progress
                     try {
                         session(
                             network = network,
@@ -614,6 +616,17 @@ class SenderController(
         }
     }
 
+    /** The car sends this picture, so it may have any size. It is shown about as large as an app's icon. */
+    private fun decodeCarIcon(data: ByteArray): android.graphics.Bitmap? {
+        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(data, 0, data.size, options)
+        val largest = maxOf(options.outWidth, options.outHeight)
+        if (largest <= 0) return null
+        options.inSampleSize = (largest / 512).coerceAtLeast(1)
+        options.inJustDecodeBounds = false
+        return BitmapFactory.decodeByteArray(data, 0, data.size, options)
+    }
+
     private fun deviceName(): String =
         Settings.Global.getString(context.contentResolver, Settings.Global.DEVICE_NAME) ?: Build.MODEL
 
@@ -660,7 +673,7 @@ class SenderController(
             audio = controller
             music = MusicWatch(context, nowPlaying) { protocolLog.info("MUSIC", it) }
             appsService?.let { controller.setService(it) }
-            carLink = CarScreenLink(info.carLabel ?: "Car", info.carIcon?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }?.asImageBitmap())
+            carLink = CarScreenLink(info.carLabel ?: "Car", info.carIcon?.let(::decodeCarIcon)?.asImageBitmap())
             showCarScreen = {
                 try {
                     control.showCarScreen()

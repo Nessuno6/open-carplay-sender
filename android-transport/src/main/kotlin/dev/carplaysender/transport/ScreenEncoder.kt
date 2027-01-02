@@ -25,6 +25,7 @@ class ScreenEncoder(display: DisplayConfig, private val video: VideoStream, priv
     val surface: Surface
 
     init {
+        var created: Surface? = null
         try {
             val fps = display.maxFps.coerceAtMost(60)
             size = supportedSize(codec.codecInfo.getCapabilitiesForType(MIME).videoCapabilities!!, display)
@@ -43,10 +44,12 @@ class ScreenEncoder(display: DisplayConfig, private val video: VideoStream, priv
             }
             codec.setCallback(Callback(), Handler(thread.looper))
             codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-            surface = codec.createInputSurface()
+            created = codec.createInputSurface()
             codec.start()
+            surface = created
         } catch (e: Exception) {
             codec.release()
+            created?.release()
             thread.quitSafely()
             throw IOException("No usable H.264 encoder for ${display.widthPixels}x${display.heightPixels}", e)
         }

@@ -26,8 +26,23 @@ class AssistScreenshotTest {
             stored.clear()
             before?.let { stored[setting] = it }
             assertEquals("0", screenshot.without { stored[setting] })
-            assertEquals(mapOf(setting to "1"), stored)
+            assertEquals("as it was, set or not", before?.let { mapOf(setting to it) }.orEmpty(), stored)
         }
+    }
+
+    @Test
+    fun `it leaves the setting alone if Android does not say what it is`() {
+        val commands = mutableListOf<String>()
+        AssistScreenshot { commands += it[0]; null }.without { }
+        assertEquals(listOf("get"), commands)
+    }
+
+    @Test
+    fun `the next start also repairs one that was never chosen`() {
+        stored[setting] = "0"
+        stored[note] = "unset"
+        screenshot.recover()
+        assertEquals(emptyMap<String, String>(), stored)
     }
 
     @Test

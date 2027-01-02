@@ -85,7 +85,7 @@ class CarNetwork(private val context: Context, private val log: ProtocolLog) : N
         } else {
             requestAccessPoint(credentials)
         }
-        androidAuto = AndroidAutoWatch(context) { log.info("WIFI", it) }.also { log.info("WIFI", "Android Auto: ${it.describe()}") }
+        androidAuto = AndroidAutoWatch(context) { log.info("WIFI", it) }
         log.info("WIFI", "Joined ${credentials.ssid} (local ${localCarIpv4()?.hostAddress ?: "?"}, gateway ${gatewayHost ?: "unknown"})")
     }
 
@@ -309,7 +309,7 @@ class CarNetwork(private val context: Context, private val log: ProtocolLog) : N
         val localIp = localCarIpv4()
         val nif = localIp?.let { runCatching { NetworkInterface.getByInetAddress(it) }.getOrNull() }
         val socket = try {
-            MulticastSocket(null).apply {
+            MulticastSocket(null).closedOnFailure { it.run {
                 reuseAddress = true
                 bind(InetSocketAddress(MdnsProbe.MDNS_PORT))
                 runCatching { network?.bindSocket(this) }
@@ -322,7 +322,7 @@ class CarNetwork(private val context: Context, private val log: ProtocolLog) : N
                     joinGroup(InetAddress.getByName(MdnsProbe.MDNS_MULTICAST_HOST))
                 }
                 soTimeout = 350
-            }
+            } }
         } catch (t: Throwable) {
             log.info("MDNS", "Multicast 5353 listener unavailable: ${t.javaClass.simpleName}: ${t.message}")
             return
@@ -591,8 +591,8 @@ class CarNetwork(private val context: Context, private val log: ProtocolLog) : N
 
             /** Who let go is not said, but a good signal until the end speaks against bad reception. */
             override fun onLost(network: Network) = log.info(
-                "WIFI", "The phone lost the car's Wi-Fi after ${(System.nanoTime() - joinedAt) / 1_000_000_000} s " +
-                    "(last signal $signal, Android Auto: ${androidAuto?.describe()})"
+                "WIFI", "The phone lost the car's Wi-Fi after ${if (joinedAt == 0L) 0 else (System.nanoTime() - joinedAt) / 1_000_000_000} s " +
+                    "(last signal $signal, Android Auto: ${androidAuto?.state})"
             )
 
             override fun onUnavailable() { available.completeExceptionally(IOException("Joining the head unit's Wi-Fi was declined or failed")) }
@@ -648,7 +648,7 @@ class CarNetwork(private val context: Context, private val log: ProtocolLog) : N
     }
 
     override suspend fun openUdp(bindPort: Int): DatagramTransport =
-        UdpTransport(DatagramSocket(InetSocketAddress(groupAddress, bindPort)).also { network?.bindSocket(it) })
+        UdpTransport(DatagramSocket(InetSocketAddress(groupAddress, bindPort)).closedOnFailure { network?.bindSocket(it) })
 
     override suspend fun release() {
         androidAuto?.close()

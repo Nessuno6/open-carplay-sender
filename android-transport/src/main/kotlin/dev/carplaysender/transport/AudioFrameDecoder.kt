@@ -46,8 +46,10 @@ class AudioFrameDecoder(
             val inputBuffer = dec.getInputBuffer(inputIndex)
             if (inputBuffer != null) {
                 inputBuffer.clear()
-                inputBuffer.put(payload)
-                dec.queueInputBuffer(inputIndex, 0, payload.size, presentationUs, 0)
+                // A packet too large for the decoder is none of sound; the buffer has to go back all the same.
+                val size = if (payload.size <= inputBuffer.remaining()) payload.size else 0
+                inputBuffer.put(payload, 0, size)
+                dec.queueInputBuffer(inputIndex, 0, size, presentationUs, 0)
                 presentationUs += 20_000L
             }
         }

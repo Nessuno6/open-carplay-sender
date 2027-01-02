@@ -159,10 +159,12 @@ class CarAudioController(
             ScreenReturn.Answer.TELL_AGAIN -> {
                 log("CarPlay was asked for although it has the screen; telling the car again")
                 scope.launch {
-                    // Given away and taken back, because a car may ignore what it believes to know already.
-                    for (owner in listOf(CarPlayAudio.ENTITY_ACCESSORY, CarPlayAudio.ENTITY_CONTROLLER)) {
-                        // The car may have taken it meanwhile.
-                        if (screenEntity == CarPlayAudio.ENTITY_CONTROLLER) runCatching { control.sendModesChanged(audioEntity, audioPermanentEntity, owner, owner) }
+                    telling.withLock {
+                        // Given away and taken back, because a car may ignore what it believes to know already.
+                        for (owner in listOf(CarPlayAudio.ENTITY_ACCESSORY, CarPlayAudio.ENTITY_CONTROLLER)) {
+                            // The car may have taken it meanwhile; what it is told about that comes next.
+                            if (screenEntity == CarPlayAudio.ENTITY_CONTROLLER) runCatching { control.sendModesChanged(audioEntity, audioPermanentEntity, owner, owner) }
+                        }
                     }
                 }
             }
@@ -220,11 +222,28 @@ class CarAudioController(
         }
         val modes = modes()
         scope.launch {
-            runCatching { control.sendModesChanged(modes.audioEntity, modes.audioPermanentEntity, modes.screenEntity, modes.screenPermanentEntity) }
+            runCatching { tellCar() }
             // Read anew, because another change may have overtaken this one.
             if (screenTransfer != null) control.setScreenVisible(screenEntity == CarPlayAudio.ENTITY_CONTROLLER)
         }
         return modes
+    }
+
+    private val telling = Mutex()
+
+    /**
+     * Tells the car who has its screen and sound. One message after the other, each with what is true when its
+     * turn comes, so that the last one the car gets is right, however fast things changed.
+     */
+    private suspend fun tellCar(phoneHasSound: Boolean = false, speechMode: Int = CarPlayAudio.SPEECH_NONE, inCall: Boolean = false) = telling.withLock {
+        control.sendModesChanged(
+            audioEntity = if (phoneHasSound) CarPlayAudio.ENTITY_CONTROLLER else audioEntity,
+            audioPermanentEntity = if (phoneHasSound) CarPlayAudio.ENTITY_CONTROLLER else audioPermanentEntity,
+            screenEntity = screenEntity,
+            screenPermanentEntity = screenPermanentEntity,
+            speechMode = speechMode,
+            inCall = inCall
+        )
     }
 
     private fun modes() = Modes(audioEntity, audioPermanentEntity, screenEntity, screenPermanentEntity)
@@ -264,12 +283,7 @@ class CarAudioController(
                         if (!audible) continue
                         val opened = mainChannel.openMusic {
                             runCatching {
-                                control.sendModesChanged(
-                                    audioEntity = CarPlayAudio.ENTITY_CONTROLLER,
-                                    audioPermanentEntity = CarPlayAudio.ENTITY_CONTROLLER,
-                                    screenEntity = screenEntity,
-                                    screenPermanentEntity = screenPermanentEntity
-                                )
+                                tellCar(phoneHasSound = true)
                             }
                             openStreamSafely(AudioStreamRequest(choice.type, choice.audioType, fmt, audioLatencyMs = MEDIA_LATENCY_MS))
                         } ?: continue
@@ -394,6 +408,10 @@ class CarAudioController(
             val vocoder = if (VOCODER_INFO in control.info.extendedFeatures) listOf(null, VOCODER_RATE) else listOf(null)
             for (rate in vocoder) for (choice in choices) {
                 val mic = if (choice.supportsMic && micUid != null) prepareMic(choice.format) else null
+                if (mic == null) { // or the one of a format that was refused would seem to be in use
+                    decoder?.close()
+                    decoder = null
+                }
                 val request = AudioStreamRequest(
                     choice.type, choice.audioType, choice.format, VOICE_LATENCY_MS, wantMicrophone = mic != null, vocoderRate = rate
                 )
@@ -475,17 +493,12 @@ class CarAudioController(
             if (factor < 1 || captureRate % fmt.sampleRate != 0) {
                 log("Cannot turn $captureRate Hz into ${fmt.sampleRate} Hz; replies go with the prompts")
                 activeVoiceChannel.compareAndSet(voiceSink, null)
+            } else {
+                others = scope.launch { readOtherAssistantSound(svc, captureRate, otherSound) }
             }
-            others = scope.launch { readOtherAssistantSound(svc, captureRate, otherSound) }
             encoder = AudioFrameEncoder(fmt) { frame -> stream.downlink.submitFrame(frame) }
             runCatching {
-                control.sendModesChanged(
-                    audioEntity = CarPlayAudio.ENTITY_CONTROLLER,
-                    audioPermanentEntity = CarPlayAudio.ENTITY_CONTROLLER,
-                    screenEntity = screenEntity,
-                    screenPermanentEntity = screenPermanentEntity,
-                    speechMode = CarPlayAudio.SPEECH_RECOGNIZING
-                )
+                tellCar(phoneHasSound = true, speechMode = CarPlayAudio.SPEECH_RECOGNIZING)
             }
             log("Assistant audio active (mic=${link.hasMic}, ${fmt.codec}@${fmt.sampleRate}Hz, internet: ${describeInternet()})")
             val keepAlive = AudioFrameEncoder.quietKeepAlivePcm(fmt)
@@ -535,13 +548,7 @@ class CarAudioController(
                             // Never block the 20 ms audio loop on an RTSP control round-trip.
                             scope.launch {
                                 runCatching {
-                                    control.sendModesChanged(
-                                        audioEntity = CarPlayAudio.ENTITY_CONTROLLER,
-                                        audioPermanentEntity = CarPlayAudio.ENTITY_CONTROLLER,
-                                        screenEntity = screenEntity,
-                                        screenPermanentEntity = screenPermanentEntity,
-                                        speechMode = CarPlayAudio.SPEECH_SPEAKING
-                                    )
+                                    tellCar(phoneHasSound = true, speechMode = CarPlayAudio.SPEECH_SPEAKING)
                                 }
                             }
                         }
@@ -586,13 +593,7 @@ class CarAudioController(
             withContext(NonCancellable) { link.close() }
             runCatching {
                 withContext(NonCancellable) {
-                    control.sendModesChanged(
-                        audioEntity = CarPlayAudio.ENTITY_CONTROLLER,
-                        audioPermanentEntity = CarPlayAudio.ENTITY_CONTROLLER,
-                        screenEntity = screenEntity,
-                        screenPermanentEntity = screenPermanentEntity,
-                        speechMode = CarPlayAudio.SPEECH_NONE
-                    )
+                    tellCar(phoneHasSound = true, speechMode = CarPlayAudio.SPEECH_NONE)
                 }
             }
             log("Assistant audio ended (reply heard=$hasSpoken, microphone packets=${link.micFrames}, unusable=${link.unusablePackets})")
@@ -645,13 +646,7 @@ class CarAudioController(
             val downlinkPfd = openCaptureSafely(svc, CHANNEL_VOIP_DOWNLINK, fmt.sampleRate, fmt.channels) ?: return
             encoder = AudioFrameEncoder(fmt) { frame -> stream.downlink.submitFrame(frame) }
             runCatching {
-                control.sendModesChanged(
-                    audioEntity = CarPlayAudio.ENTITY_CONTROLLER,
-                    audioPermanentEntity = CarPlayAudio.ENTITY_CONTROLLER,
-                    screenEntity = screenEntity,
-                    screenPermanentEntity = screenPermanentEntity,
-                    inCall = true
-                )
+                tellCar(phoneHasSound = true, inCall = true)
             }
             log("VoIP call audio active (${fmt.codec}@${fmt.sampleRate}Hz)")
             var carMic = false
@@ -678,13 +673,7 @@ class CarAudioController(
             runCatching { svc.closeAudioCapture(CHANNEL_VOIP_DOWNLINK) }
             runCatching {
                 withContext(NonCancellable) {
-                    control.sendModesChanged(
-                        audioEntity = CarPlayAudio.ENTITY_CONTROLLER,
-                        audioPermanentEntity = CarPlayAudio.ENTITY_CONTROLLER,
-                        screenEntity = screenEntity,
-                        screenPermanentEntity = screenPermanentEntity,
-                        inCall = false
-                    )
+                    tellCar(phoneHasSound = true, inCall = false)
                 }
             }
             log("VoIP call audio ended")

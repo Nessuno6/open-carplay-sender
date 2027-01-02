@@ -56,6 +56,7 @@ object LogRedactor {
             s = VIN.replace(s) { vins[it.value.uppercase()] }
             s = EMAIL.replace(s, "<EMAIL>")
             s = APP.replace(s) { if (isKeptApp(it.value)) it.value else apps[it.value] }
+            s = APP_WINDOW.replace(s, "$1")
             // Addresses an app or the car was asked to open may hold a phone number or a destination.
             s = REQUEST_UI_URL.replace(s) { it.groupValues[1] + "<removed>" }
             s = OPENED_URI.replace(s) { it.groupValues[1] + "<removed>" }
@@ -105,7 +106,9 @@ object LogRedactor {
         Regex("""'(.+?)' -> """),
         Regex("""\bNSD (?:found|registered) \S+ '(.+?)'(?= on port|$)"""),
         Regex("""\bAdvertising \S+ '(.+?)' on """),
-        Regex("""\bname='(.+?)'(?= \w+=|$)""")
+        Regex("""\bname='(.+?)'(?= \w+=|$)"""),
+        // The music player, which says what someone listens with.
+        Regex("""\bMUSIC info (.+?) (?:plays|is paused) \(""")
     )
 
     /** `<instance>._airplay._tcp` in an mDNS summary, whose items are joined by a comma without a space. */
@@ -121,7 +124,9 @@ object LogRedactor {
     private val OTHER_TXT = Regex("""(: $NOT_THE_CAR\S* '.*?' -> \S+) \[[^\]]*\]""")
 
     /** An app's package name: which apps someone uses in the car is nobody's business. At least three parts, or two with a usual start. */
-    private val APP = Regex("""(?<![\w.@/-])(?:(?:com|org|net|io|me|app|tv|[a-z]{2})\.[a-zA-Z]\w*|[a-z][a-z0-9_]*(?:\.[a-zA-Z]\w*){2})(?:\.[a-zA-Z]\w*)*(?![\w@-])""")
+    private val APP = Regex("""(?<![\w.@-])(?:(?:com|org|net|io|me|app|tv|[a-z]{2})\.[a-zA-Z]\w*|[a-z][a-z0-9_]*(?:\.[a-zA-Z]\w*){2})(?:\.[a-zA-Z]\w*)*(?![\w@])""")
+    /** A window of an app, as in `<app>/.Window`. Its own name may tell the app too. */
+    private val APP_WINDOW = Regex("""(<APP-\d+>)/(?:<APP-\d+>|\.?[\w.$]+)""")
 
     /** Code, Android itself and the assistants, which problem reports are about and which say nothing about the owner. */
     private val KEPT_APPS = listOf(

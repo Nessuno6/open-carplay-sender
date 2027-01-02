@@ -150,9 +150,9 @@ class AppsCarScreen(
         gap = (SplitHandleActivity.GAP.value * config.densityDpi / 160).roundToInt()
         _state.update { it.copy(stacked = layout.stacked, dark = isDark(), style = style(), assistant = assistant?.packageName) }
         size = config.widthPixels to config.heightPixels
-        display.start(config)
-        CarLauncher.host.value = this
         try {
+            display.start(config)
+            CarLauncher.host.value = this
             layout.taskbar?.let { if (!start(taskbar, it)) log("The taskbar did not open") }
             check(start(sidebar, layout.sidebar) && start(home, layout.content)) { "Android refused to start the launcher" }
         } catch (e: Exception) {

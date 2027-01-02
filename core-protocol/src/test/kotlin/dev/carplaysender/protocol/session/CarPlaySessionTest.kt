@@ -336,6 +336,39 @@ class CarPlaySessionTest {
         withTimeout(5_000) { running.await() }
     }
 
+    private fun speechIn(car: MockReceiver.() -> Unit, check: suspend (SessionControl, LinkedBlockingQueue<OpenedAudioPacket>) -> Unit) = runBlocking {
+        receiver.car()
+        val delegate = Delegate()
+        val running = async(Dispatchers.Default) { session(delegate).run("127.0.0.1", receiver.port) }
+        val (_, control) = withTimeout(10_000) { delegate.controlReady.await() }
+        check(control, LinkedBlockingQueue())
+        receiver.endSession()
+        withTimeout(5_000) { running.await() }
+    }
+
+    private val prompt = AudioStreamRequest(CarPlayAudio.STREAM_ALT, CarPlayAudio.TYPE_DEFAULT, AudioFormatSpec.OPUS_48K_MONO, 120)
+    private val music = AudioStreamRequest(CarPlayAudio.STREAM_MEDIA, CarPlayAudio.TYPE_MEDIA, AudioFormatSpec.AAC_LC_48K_STEREO, 250)
+
+    /** A Mini answered every SETUP for prompts and played none of them, while music was fine. */
+    @Test
+    fun `an older car can read prompts as well as music`() = speechIn({ sourceVersion = "280.33.8"; signsWholeHeader = true }) { control, _ ->
+        control.openAudioStream(prompt)!!.downlink.submitFrame(byteArrayOf(9, 8, 7, 6))
+        assertArrayEquals(byteArrayOf(9, 8, 7, 6), receiver.audio.next().second.payload)
+        control.openAudioStream(music)!!.downlink.submitFrame(byteArrayOf(1, 2, 3, 4))
+        assertEquals(CarPlayAudio.STREAM_MEDIA, receiver.audio.next().first)
+        assertEquals(0, receiver.unreadable.get())
+    }
+
+    @Test
+    fun `the microphone shows how an unknown car wants its speech signed`() =
+        speechIn({ sourceVersion = "999.1"; signsWholeHeader = true; micPayloads = listOf(byteArrayOf(0x68, 1, 2, 3)) }) { control, heard ->
+            val request = AudioStreamRequest(CarPlayAudio.STREAM_MAIN, CarPlayAudio.TYPE_SPEECH, AudioFormatSpec.OPUS_24K_MONO, 240, wantMicrophone = true)
+            val stream = control.openAudioStream(request, heard::add)!!
+            heard.next()
+            stream.downlink.submitFrame(byteArrayOf(5, 5, 5, 5))
+            assertArrayEquals(byteArrayOf(5, 5, 5, 5), receiver.audio.next().second.payload)
+        }
+
     @Test
     fun `iAP2 over Wi-Fi tunnel authenticates over encrypted stream type 130`() = runBlocking {
         receiver.acceptIap2Tunnel = true

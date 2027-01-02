@@ -89,7 +89,7 @@ Android 12 or newer. Any Android device with Bluetooth, Wi-Fi and Shizuku should
 
 ### Does sound and the microphone work?
 
-Music and navigation prompts do, with Shizuku running. Gemini with the car's microphone is confirmed only with the DiPlay receiver on a tablet. In a Mini, Gemini and Bixby do not work properly yet; see [Known problems and to-do](#known-problems-and-to-do). If the assistant does not hear you in your car, try the phone's microphone under **Settings → Assistant's microphone**.
+Music and navigation prompts do, with Shizuku running. Gemini with the car's microphone is confirmed only with the DiPlay receiver on a tablet, and it often answers only in writing there. In a Mini, Gemini and Bixby do not work properly yet; see [Known problems and to-do](#known-problems-and-to-do). If the assistant does not hear you in your car, try the phone's microphone under **Settings → Assistant's microphone**.
 
 ### Which voice assistants are supported?
 
@@ -111,6 +111,7 @@ If it still fails or asks to restart, open **Settings → Diagnostics → Report
 
 **Known problems**
 
+- Gemini often answers only in writing when you open it with the app's button. It does the same when you hold the phone's home or side button: it speaks when you call it with "Hey Google".
 - Gemini and Bixby do not work properly in a Mini (EntryEVO) yet.
 - Small drawing errors can show at the corners of the normal keyboard on the car screen.
 
@@ -124,6 +125,7 @@ If it still fails or asks to restart, open **Settings → Diagnostics → Report
 
 **To do**
 
+- Make Gemini speak its answers when it is opened from the car screen.
 - Make the car screen easier to use without touch, with only a knob such as BMW's iDrive controller.
 - Support older units that need Apple's older pairing method (MFi-SAP), if any turn up.
 

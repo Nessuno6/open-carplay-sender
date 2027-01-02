@@ -65,6 +65,8 @@ object Iap2Constants {
     const val MSG_DEVICE_UUID_UPDATE = 0x4E0C
     /** Device -> accessory: param 0 (u8) is 1 when wireless CarPlay is available. */
     const val MSG_WIRELESS_CARPLAY_UPDATE = 0x4E0D
+    /** Device -> accessory: param 0 (UTF-8 null-terminated) is the phone's Bluetooth address. */
+    const val MSG_TRANSPORT_IDENTIFIER = 0x4E0E
     /** Device -> accessory: group 1 describes wireless availability. */
     const val MSG_CARPLAY_AVAILABILITY = 0x4300
     /** Accessory -> device: where to open the AirPlay session. */

@@ -216,14 +216,21 @@ internal class CarOverlay(private val displayId: Int, private val width: Int, pr
         private fun create(): Surface {
             val created = SurfaceControl.Builder().setName(name).setBufferSize(width / scale, height / scale).setFormat(PixelFormat.TRANSLUCENT).build()
             control = created
-            change {
-                SurfaceControl.Transaction::class.java.getMethod("setLayerStack", SurfaceControl::class.java, Int::class.java).invoke(this, it, displayId)
-                // Android drops touches on apps below a picture of someone it does not trust.
-                SurfaceControl.Transaction::class.java.getMethod("setTrustedOverlay", SurfaceControl::class.java, Boolean::class.java).invoke(this, it, true)
-                setLayer(it, z)
-                if (scale != 1 && Build.VERSION.SDK_INT >= 33) setScale(it, scale.toFloat(), scale.toFloat())
+            try {
+                prepare()
+                return Surface(created).also { surface = it }
+            } catch (e: Exception) {
+                remove() // or every further try would leave another one behind
+                throw e
             }
-            return Surface(created).also { surface = it }
+        }
+
+        private fun prepare() = change {
+            SurfaceControl.Transaction::class.java.getMethod("setLayerStack", SurfaceControl::class.java, Int::class.java).invoke(this, it, displayId)
+            // Android drops touches on apps below a picture of someone it does not trust.
+            SurfaceControl.Transaction::class.java.getMethod("setTrustedOverlay", SurfaceControl::class.java, Boolean::class.java).invoke(this, it, true)
+            setLayer(it, z)
+            if (scale != 1 && Build.VERSION.SDK_INT >= 33) setScale(it, scale.toFloat(), scale.toFloat())
         }
 
         fun setAlpha(alpha: Float) = change { setAlpha(it, alpha) }

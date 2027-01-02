@@ -42,6 +42,13 @@ class ReceiverInfo(
      */
     val stopsHiddenVideo: Boolean = false
 ) {
+    /**
+     * Whether speech packets (types 100 and 101) are signed with their whole header, until the car's microphone
+     * shows it. A Mini (AirPlay 280) and a BYD (450) sign theirs so, and the Mini played no speech that was signed
+     * otherwise. A newer receiver (950) does not.
+     */
+    val signsWholeHeader: Boolean get() = (sourceVersion.substringBefore('.').toIntOrNull() ?: Int.MAX_VALUE) < 500
+
     val hidDeviceCount: Int get() = hidDevices.size
     val supportsAudio: Boolean get() = audioFormats.isNotEmpty()
 

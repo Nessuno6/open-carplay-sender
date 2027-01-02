@@ -280,7 +280,7 @@ internal class CarAudioBridge(private val shell: Context) {
         private val running = AtomicBoolean(true)
         // Match r_submix's 1024-frame period for media, or 20ms chunks for voice/prompts.
         private val chunkBytes = (if (channel == CHANNEL_MEDIA) 1024 else sampleRate / 50) * channels * 2
-        private var record: AudioRecord = createRecordSink(policy, mix)
+        @Volatile private var record: AudioRecord = createRecordSink(policy, mix)
         private var worker: Thread? = null
 
         fun start() {
@@ -340,7 +340,7 @@ internal class CarAudioBridge(private val shell: Context) {
         private val frameBytes = (sampleRate / 50) * channels * 2 // 20 ms chunk
         private val silence = ByteArray(frameBytes)
         private val queue = ArrayBlockingQueue<ByteArray>(8)
-        private var track: AudioTrack = createTrackSource(policy, mix)
+        @Volatile private var track: AudioTrack = createTrackSource(policy, mix)
         private var readerThread: Thread? = null
         private var writerThread: Thread? = null
 

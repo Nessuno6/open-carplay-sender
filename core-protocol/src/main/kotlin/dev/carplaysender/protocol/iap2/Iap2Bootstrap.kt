@@ -63,12 +63,15 @@ class Iap2Bootstrap(
     nowPlaying: StateFlow<TrackInfo?> = MutableStateFlow(null),
     private val deviceName: String? = null,
     private val wifiRequestRepeatMs: Long = WIFI_REQUEST_REPEAT_MS,
+    /** This phone's Bluetooth address, the one it also announces on the car's Wi-Fi. */
+    private val bluetoothAddress: suspend () -> String? = { null },
     private val log: ProtocolLog
 ) {
     constructor(transport: ByteStreamTransport, log: ProtocolLog) : this(transport, START_SESSION_TIMEOUT_MS, log = log)
     constructor(
-        transport: ByteStreamTransport, deviceUuid: String, nowPlaying: StateFlow<TrackInfo?>, deviceName: String? = null, log: ProtocolLog
-    ) : this(transport, START_SESSION_TIMEOUT_MS, deviceUuid, nowPlaying, deviceName, log = log)
+        transport: ByteStreamTransport, deviceUuid: String, nowPlaying: StateFlow<TrackInfo?>, deviceName: String? = null,
+        bluetoothAddress: suspend () -> String? = { null }, log: ProtocolLog
+    ) : this(transport, START_SESSION_TIMEOUT_MS, deviceUuid, nowPlaying, deviceName, bluetoothAddress = bluetoothAddress, log = log)
 
     private val link = Iap2DeviceLink(transport, log)
     private val songs = NowPlayingUpdates(nowPlaying, log, "IAP2")
@@ -124,6 +127,10 @@ class Iap2Bootstrap(
 
         send(Iap2Constants.MSG_REQUEST_ACCESSORY_WIFI_CONFIG)
         send(Iap2Constants.MSG_WIRELESS_CARPLAY_UPDATE, Iap2Param(0, byteArrayOf(1)))
+        // Two adapters that list this switched their Wi-Fi off 12 seconds after 0x4E0D, every time. They never got it.
+        if (Iap2Constants.MSG_TRANSPORT_IDENTIFIER in rxFromDev) {
+            bluetoothAddress()?.let { send(Iap2Constants.MSG_TRANSPORT_IDENTIFIER, Iap2Param(0, it.toByteArray(Charsets.UTF_8) + 0)) }
+        }
         // Cars that list 0x4301 but not 0x5703 differ: a BYD Sealion 7 answers 0x5702 all the same, an
         // XPeng G6 does not and may be waiting for 0x4300. So these get both, and the first answer counts.
         val startsSession = Iap2Constants.MSG_CARPLAY_START_SESSION in sentByAcc && Iap2Constants.MSG_ACCESSORY_WIFI_CONFIG !in sentByAcc

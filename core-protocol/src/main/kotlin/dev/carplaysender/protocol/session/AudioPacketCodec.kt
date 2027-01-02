@@ -39,7 +39,7 @@ data class OpenedAudioPacket(
  * Wire format:
  * - Bytes 0..11: 12-byte RTP header in clear (V=2, PT, u16 BE seq, u32 BE timestamp, u32 BE SSRC)
  * - Bytes 12..(len-24): ChaCha20 ciphertext of the bare codec frame
- * - Bytes (len-24)..(len-8): 16-byte Poly1305 tag (AAD = RTP header bytes 4..11 ONLY)
+ * - Bytes (len-24)..(len-8): 16-byte Poly1305 tag (AAD = RTP header bytes 4..11, or the whole header for speech in some cars)
  * - Bytes (len-8)..len: 8-byte little-endian packet counter (nonce = 4 zero bytes + these 8 bytes)
  *
  * Received packets may have contributing sources or a header extension after the 12 bytes, as RTP allows.
@@ -60,7 +60,8 @@ object AudioPacketCodec {
         counter: Long,
         payload: ByteArray,
         offset: Int = 0,
-        length: Int = payload.size - offset
+        length: Int = payload.size - offset,
+        signWholeHeader: Boolean = false
     ): ByteArray {
         require(offset >= 0 && length >= 0 && offset + length <= payload.size) { "Invalid payload slice" }
         val header = ByteBuffer.allocate(RTP_HEADER_BYTES).order(ByteOrder.BIG_ENDIAN)
@@ -71,7 +72,7 @@ object AudioPacketCodec {
             .putInt(ssrc)
             .array()
 
-        val aad = header.copyOfRange(4, RTP_HEADER_BYTES)
+        val aad = if (signWholeHeader) header else header.copyOfRange(4, RTP_HEADER_BYTES)
         val nonce = CryptoPrimitives.hapCounterNonce(counter)
         val plain = if (offset == 0 && length == payload.size) payload else payload.copyOfRange(offset, offset + length)
         val sealed = CryptoPrimitives.chacha20Poly1305Encrypt(key32, nonce, plain, aad)

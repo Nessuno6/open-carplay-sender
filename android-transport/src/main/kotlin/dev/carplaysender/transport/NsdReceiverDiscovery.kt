@@ -26,7 +26,7 @@ class NsdReceiverDiscovery(context: Context) : ReceiverDiscovery {
             for (service in found) withTimeoutOrNull(5_000) { resolve(service) }?.let { send(it) }
         }
 
-        val listeners = serviceTypes.map { type ->
+        val listeners = serviceTypes.mapNotNull { type ->
             object : NsdManager.DiscoveryListener {
                 override fun onServiceFound(service: NsdServiceInfo) { found.trySend(service) }
                 override fun onServiceLost(service: NsdServiceInfo) = Unit
@@ -34,7 +34,7 @@ class NsdReceiverDiscovery(context: Context) : ReceiverDiscovery {
                 override fun onDiscoveryStopped(type: String) = Unit
                 override fun onStartDiscoveryFailed(type: String, error: Int) = Unit
                 override fun onStopDiscoveryFailed(type: String, error: Int) = Unit
-            }.also { nsd.discoverServices(type, NsdManager.PROTOCOL_DNS_SD, it) }
+            }.takeIf { runCatching { nsd.discoverServices(type, NsdManager.PROTOCOL_DNS_SD, it) }.isSuccess } // refused without network access
         }
         awaitClose { listeners.forEach { runCatching { nsd.stopServiceDiscovery(it) } } }
     }

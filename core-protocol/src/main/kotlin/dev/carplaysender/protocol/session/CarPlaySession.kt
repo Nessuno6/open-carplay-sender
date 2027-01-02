@@ -1,6 +1,7 @@
 package dev.carplaysender.protocol.session
 
 import dev.carplaysender.protocol.net.OpenConnections
+import dev.carplaysender.protocol.rtsp.RtspResponse
 import dev.carplaysender.protocol.iap2.TrackInfo
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -623,6 +624,7 @@ class CarPlaySession(
         var frames = 0L
         var bytes = 0L
         var loggedFirstFrames = false
+        var soundReport = ""
         while (true) {
             val totalFrames = video.sentFrames
             val totalBytes = video.sentBytes
@@ -664,10 +666,24 @@ class CarPlaySession(
             // Cancelling a request part-way would close the connection TEARDOWN still needs. The long
             // timeout rides out Wi-Fi stalls: receivers themselves wait about 20 s before giving up.
             feedbackSentAt = System.nanoTime()
-            withContext(NonCancellable) { rtsp.request("POST", "/feedback", quiet = true, timeoutMs = FEEDBACK_TIMEOUT_MS) }
+            val answer = withContext(NonCancellable) { rtsp.request("POST", "/feedback", quiet = true, timeoutMs = FEEDBACK_TIMEOUT_MS) }
             feedbackSentAt = 0L
+            val report = describeSound(answer)
+            if (report != soundReport) {
+                soundReport = report
+                if (report.isNotEmpty()) log.info("AUDIO", "The car plays: $report")
+            }
         }
     }
+
+    /**
+     * Which sound streams the car reports in its answer to `/feedback`, without the numbers that change all the time.
+     * It names a position only for a stream it got packets for that it could read, so this shows silent ones.
+     */
+    private fun describeSound(answer: RtspResponse): String = runCatching {
+        (answer.bodyAsPlist() as? PlistValue.PDict)?.array("streams").orEmpty().filterIsInstance<PlistValue.PDict>()
+            .joinToString(", ") { stream -> "type=${stream.int("type")} {${stream.entries.keys.sorted().joinToString(" ")}}" }
+    }.getOrDefault("")
 
     private fun formatModes(modes: PlistValue.PDict): String {
         fun list(key: String) = modes.array(key).orEmpty().filterIsInstance<PlistValue.PDict>()
@@ -924,6 +940,7 @@ class CarPlaySession(
     ) : SessionControl {
         private val mutex = Mutex()
         private val activeStreams = ConcurrentHashMap<Long, Pair<ActiveAudioStream, List<Job>>>()
+        @Volatile private var signWholeHeader = info.signsWholeHeader
         /** Newest first. */
         private val earlierIds = ArrayDeque<Long>()
 
@@ -968,13 +985,14 @@ class CarPlaySession(
                     streamType = request.type.toInt(),
                     format = request.format,
                     ssrc = ssrc,
-                    clock = clock
+                    clock = clock,
+                    signWholeHeader = { request.type != CarPlayAudio.STREAM_MEDIA && signWholeHeader }
                 )
                 val uplink = if (micUdp != null && onMicFrame != null) {
                     AudioUplinkStream(
                         transport = micUdp,
                         peerHost = host,
-                        opener = MicrophoneOpener(secret, connectionId, earlierIds.toList(), request.format.codec) { log.info("AUDIO", it) },
+                        opener = MicrophoneOpener(secret, connectionId, earlierIds.toList(), request.format.codec, { signWholeHeader = it }) { log.info("AUDIO", it) },
                         format = request.format,
                         log = { log.info("AUDIO", it) },
                         onFrame = onMicFrame

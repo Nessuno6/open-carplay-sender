@@ -107,6 +107,7 @@ A parameter may itself contain a list of parameters, called a group. Strings are
 | `0x4E0A` | Phone → car | Device language |
 | `0x4E0C` | Phone → car | Device UUID, which links the Bluetooth and Wi-Fi sides |
 | `0x4E0D` | Phone → car | Wireless CarPlay available: parameter 0 is 1 |
+| `0x4E0E` | Phone → car | The phone's Bluetooth address as text, parameter 0. Only for cars that list it. An Ottocast Mini Cube 3.0 (AirPlay 475.8) and a tablet (320.17.6) that list it never got it and switched their Wi-Fi off, the first one 12.2 seconds after `0x4E0D` in 25 of 25 sessions. That this message prevents it is **Assumed** |
 | `0x5702` | Phone → car | Request the car's Wi-Fi details |
 | `0x5703` | Car → phone | Parameters: 0 BSSID, 1 SSID, 2 passphrase, 3 security type, 4 channel |
 | `0x4300` | Phone → car | CarPlay availability: group 1 holding parameter 0 = 1 |
@@ -400,7 +401,7 @@ Both directions use the same layout, with one audio frame per packet:
 | Tag | 16 | |
 | Counter | 8 | Little-endian, starts at 0. It is also the nonce |
 
-Only bytes 4 to 11 of the header, the timestamp and SSRC, are authenticated. The timestamp counts samples at the format's own rate. The app uses the stream type as payload type, which is **Assumed** to be right for real cars.
+For music, only bytes 4 to 11 of the header, the timestamp and SSRC, are authenticated. Speech (types 100 and 101) is signed with the **whole header** for receivers below AirPlay 500, and from then on as the car's microphone signs: a Mini (280) and a BYD (450) sign their microphone so, and the Mini played music but no speech that was signed like music. Status: **Unit-tested**, and tried in no car yet. The timestamp counts samples at the format's own rate. The app uses the stream type as payload type, which is **Assumed** to be right for real cars.
 
 If the car gave a `controlPort`, the app also sends it a 20-byte timing packet once a second: `80 D4` (`90 D4` the first time), sequence, RTP time, NTP time, next RTP time. Whether any car needs this is unknown.
 

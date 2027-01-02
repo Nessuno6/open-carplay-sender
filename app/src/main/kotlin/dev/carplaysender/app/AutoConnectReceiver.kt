@@ -33,6 +33,8 @@ class AutoConnectReceiver : BroadcastReceiver() {
             controller.logAutoConnect("A known car connected over Bluetooth; starting CarPlay")
         } catch (e: IllegalStateException) { // ForegroundServiceStartNotAllowedException
             controller.logAutoConnect("Android did not let the app start by itself: ${e.message}")
+        } catch (e: SecurityException) { // a permission was just taken away
+            controller.logAutoConnect("The app may not start by itself: ${e.message}")
         }
     }
 }

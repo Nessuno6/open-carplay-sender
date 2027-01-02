@@ -224,7 +224,7 @@ class AppUpdater(private val appContext: Context) {
                     )
                 }
                 withContext(Dispatchers.Main) {
-                    launchApkInstaller(activity, targetFile)
+                    launchApkInstaller(appContext, targetFile) // the activity may be gone by now
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "Update download failed", e)
@@ -245,24 +245,24 @@ class AppUpdater(private val appContext: Context) {
         if (file.exists()) launchApkInstaller(activity, file)
     }
 
-    private fun launchApkInstaller(activity: Activity, apkFile: File) {
-        if (!activity.packageManager.canRequestPackageInstalls()) {
+    private fun launchApkInstaller(context: Context, apkFile: File) {
+        if (!context.packageManager.canRequestPackageInstalls()) {
             _state.update {
                 it.copy(statusMessage = "Allow installing apps from DriveBeam, then tap Install again.")
             }
             val intent = Intent(
                 Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                Uri.parse("package:${activity.packageName}")
+                Uri.parse("package:${context.packageName}")
             ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            activity.startActivity(intent)
+            context.startActivity(intent)
             return
         }
-        val uri = FileProvider.getUriForFile(activity, "${activity.packageName}.fileprovider", apkFile)
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)
         val installIntent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, "application/vnd.android.package-archive")
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        activity.startActivity(installIntent)
+        context.startActivity(installIntent)
     }
 
     private fun notifyUpdateAvailable(release: UpdateRelease) {
@@ -472,7 +472,12 @@ class AppUpdater(private val appContext: Context) {
                     instanceFollowRedirects = false
                     setRequestProperty("User-Agent", "DriveBeam/${BuildConfig.VERSION_NAME}")
                 }
-                val code = conn.responseCode
+                val code = try {
+                    conn.responseCode
+                } catch (e: java.io.IOException) {
+                    conn.disconnect()
+                    throw e
+                }
                 if (code in 301..308 && redirects < 5) {
                     val next = conn.getHeaderField("Location") ?: error("Redirect missing Location")
                     conn.disconnect()

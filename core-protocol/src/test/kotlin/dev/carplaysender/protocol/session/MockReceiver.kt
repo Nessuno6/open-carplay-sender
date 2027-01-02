@@ -64,6 +64,9 @@ class MockReceiver(private val setupCode: String = "3939") : AutoCloseable {
     private val openMainStreams = java.util.Collections.synchronizedSet(mutableSetOf<Long>())
     val setups = LinkedBlockingQueue<PDict>()
 
+    /** An older receiver signs speech with the whole packet header, in both directions. */
+    @Volatile var sourceVersion: String = "950.7.1"
+    @Volatile var signsWholeHeader: Boolean = false
     /** What /info says about it; null leaves it out. */
     @Volatile var nightMode: Boolean? = null
     /** Describes itself as the adapter that needs the video to stop while it shows its own screen. */
@@ -212,7 +215,7 @@ class MockReceiver(private val setupCode: String = "3939") : AutoCloseable {
         val base = linkedMapOf<String, PlistValue>(
             "name" to PString("Mock HU"),
             "deviceID" to PString("AA:BB:CC:00:11:22"),
-            "sourceVersion" to PString("1.0")
+            "sourceVersion" to PString(sourceVersion)
         )
         val allowDisplays = !neverListDisplays && (authenticated || !omitDisplaysBeforeAuth) &&
             (!requireQualifierForDisplays || "displays" in requestedQualifier)
@@ -309,16 +312,29 @@ class MockReceiver(private val setupCode: String = "3939") : AutoCloseable {
         while (true) {
             val packet = DatagramPacket(buf, buf.size)
             socket.receive(packet)
-            audio.add(type to AudioPacketCodec.open(key, buf, packet.length))
+            val opened = if (signsWholeHeader && type != 102L) openSignedByHeader(key, buf.copyOf(packet.length)) else AudioPacketCodec.open(key, buf, packet.length)
+            if (opened == null) unreadable.incrementAndGet() else audio.add(type to opened)
             answer?.invoke(packet.port)
         }
+    }
+
+    /** Speech that the car could not read, and so did not play. */
+    val unreadable = java.util.concurrent.atomic.AtomicInteger()
+
+    private fun openSignedByHeader(key: ByteArray, packet: ByteArray): OpenedAudioPacket? {
+        val header = AudioPacketCodec.readHeader(packet)!!
+        val counterAt = packet.size - AudioPacketCodec.COUNTER_BYTES
+        val nonce = ByteArray(4) + packet.copyOfRange(counterAt, packet.size)
+        return runCatching {
+            header.opened(CryptoPrimitives.chacha20Poly1305Decrypt(key, nonce, packet.copyOfRange(header.end, counterAt), packet.copyOf(header.end)))
+        }.getOrNull()
     }
 
     private fun sendMic(host: InetAddress, port: Int, key: ByteArray, payloads: List<ByteArray>) {
         // Send from an ephemeral socket (not the receiver's dataPort), matching real head units.
         DatagramSocket().use { ephemeral ->
             payloads.forEachIndexed { index, payload ->
-                val wire = AudioPacketCodec.seal(key, 100, index, index * 960, 0, index.toLong(), payload)
+                val wire = AudioPacketCodec.seal(key, 100, index, index * 960, 0, index.toLong(), payload, signWholeHeader = signsWholeHeader)
                 ephemeral.send(DatagramPacket(wire, wire.size, host, port))
             }
         }

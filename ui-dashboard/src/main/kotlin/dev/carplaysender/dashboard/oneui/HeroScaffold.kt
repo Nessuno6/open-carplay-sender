@@ -65,14 +65,14 @@ fun OneUiHeroScaffold(
         val heroHeight = if (compactHeight) OneUiDimens.ToolbarHeight else maxHeight * OneUiDimens.HeroFraction
         val heroPx = with(LocalDensity.current) { heroHeight.toPx() }.coerceAtLeast(128f)
         // 0 = expanded, 1 = collapsed — scroll-linked (not timed).
-        val collapse by remember {
+        val collapse by remember(listState, compactHeight, heroPx) { // every tab has a list of its own
             derivedStateOf {
                 if (compactHeight) 1f
                 else if (listState.firstVisibleItemIndex > 0) 1f
                 else (listState.firstVisibleItemScrollOffset / (heroPx - 64f).coerceAtLeast(1f)).coerceIn(0f, 1f)
             }
         }
-        val showGoTop by remember { derivedStateOf { listState.firstVisibleItemIndex > 6 } }
+        val showGoTop by remember(listState) { derivedStateOf { listState.firstVisibleItemIndex > 6 } }
         val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
         val bottomClear = if (bottomBar != null) OneUiDimens.BottomNavHeight + OneUiDimens.BottomNavOffset + 16.dp else 24.dp
 

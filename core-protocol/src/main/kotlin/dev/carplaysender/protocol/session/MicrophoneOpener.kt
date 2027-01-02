@@ -15,6 +15,8 @@ class MicrophoneOpener(
     connectionId: Long,
     otherIds: List<Long> = emptyList(),
     private val codec: AudioCodec = AudioCodec.OPUS,
+    /** Called once it is certain how the car signs, with whether that covers the whole header. */
+    private val onSigned: (Boolean) -> Unit = {},
     private val log: (String) -> Unit = {}
 ) {
     private enum class Nonce(val tail: Int) { TAIL(8), TAIL_FIRST(8), TAIL_REVERSED(8), SEQUENCE(0), INDEX(0) }
@@ -53,7 +55,11 @@ class MicrophoneOpener(
     fun open(packet: ByteArray, length: Int): OpenedAudioPacket? {
         val header = AudioPacketCodec.readHeader(packet, length) ?: return null
         if (plain) return header.opened(packet.copyOfRange(header.end, length))
-        found?.let { way -> tryOpen(way, header, packet, length)?.let { proven = true; return header.opened(it) } }
+        found?.let { way -> tryOpen(way, header, packet, length)?.let {
+            if (!proven) onSigned(way.signed == Signed.HEADER)
+            proven = true
+            return header.opened(it)
+        } }
         if (proven) return null // a damaged one, not another way
         return search(header, packet, length)
     }
@@ -64,6 +70,7 @@ class MicrophoneOpener(
             val payload = tryOpen(way, header, packet, length) ?: continue
             found = way
             proven = true
+            onSigned(way.signed == Signed.HEADER)
             log("The car's microphone opens with its ${way.key.name}, signed ${way.signed}, nonce ${way.nonce}")
             return header.opened(payload)
         }
