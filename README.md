@@ -28,6 +28,7 @@ Taken on a tablet with a CarPlay receiver app. The contacts are made up.
 - **Four app icons**: One UI or Material, light or dark. Choose one under **Settings → Appearance**.
 - **Gemini or Bixby**: Pick who answers on the car screen and to the car's voice button. Each shows its own light while it listens; Bixby's answers are spoken in the car and written on the phone.
 - **Full car audio**: Routes media (AAC-LC @ 48 kHz), prompts/navigation (Opus @ 48 kHz), and assistant speech + car microphone (Opus @ 48 kHz) over CarPlay audio streams.
+- **Phone calls** (off by default): Normal calls through the car's speakers and microphone, with a card on the car screen that says who calls, and Answer, Decline, Mute and Hang up. Turn it on under **Settings → Phone calls over CarPlay**. The app may then see, answer and end your calls; names and numbers are not saved or logged, and nothing is recorded. Emergency calls stay on the phone. Not every phone allows this, so there is a test.
 - **Connects by itself**: Starts CarPlay when a car you have used before connects over Bluetooth, without opening the app.
 - **Light and dark look**: Follows the car's day and night mode, or choose one in the car settings.
 - **App combinations**: Opens two or three apps together from the bar at the bottom, such as Maps 70%, Spotify 15% and favourite contacts 15%. Set them up in the phone app.
@@ -117,7 +118,7 @@ If it still fails or asks to restart, open **Settings → Diagnostics → Report
 
 **Not confirmed yet**
 
-- Normal phone calls through CarPlay, which you turn on under **Settings → Phone calls over CarPlay**. The sound goes only between your phone and the car; nothing is recorded. The car shows who calls, so the app may see, answer and end your calls while this is on; names and numbers are not saved or logged
+- Normal phone calls through CarPlay on other phones than a Galaxy S25 Ultra, and in other cars than a Mini F60
 - Assistants while the phone is locked
 - Other BMW and Mini units (NBT Evo, EntryNav2)
 
