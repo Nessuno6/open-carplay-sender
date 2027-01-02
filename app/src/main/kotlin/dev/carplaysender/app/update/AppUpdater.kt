@@ -113,7 +113,7 @@ data class AppVersion(
 }
 
 /**
- * Checks GitHub Releases (including beta prereleases) every 24 hours via WorkManager and on launch,
+ * Checks GitHub Releases (including beta prereleases) every time the app is opened and every 24 hours via WorkManager,
  * notifies the user when a newer beta/release is published, and downloads + triggers APK installation
  * via [FileProvider].
  */
@@ -137,11 +137,9 @@ class AppUpdater(private val appContext: Context) {
         )
     }
 
-    fun checkIfDue() {
-        val last = prefs.getLong(KEY_LAST_CHECK_MS, 0L)
-        if (System.currentTimeMillis() - last >= CHECK_INTERVAL_MS) {
-            checkNow(userInitiated = false)
-        }
+    /** Looks for an update without bothering the user if that fails, for example on a car's Wi-Fi. */
+    fun checkOnOpen() {
+        if (shouldCheckOnOpen(_state.value, System.currentTimeMillis())) checkNow(userInitiated = false)
     }
 
     fun checkNow(userInitiated: Boolean = true) {
@@ -160,15 +158,7 @@ class AppUpdater(private val appContext: Context) {
             val update = latest?.takeIf { AppVersion.isNewer(it.versionName, BuildConfig.VERSION_NAME) }
             if (update != null) {
                 saveAvailable(update)
-                _state.update {
-                    it.copy(
-                        checking = false,
-                        lastCheckedMs = now,
-                        available = update,
-                        statusMessage = "New ${if (update.isBeta) "beta " else ""}version available: ${update.versionName}",
-                        error = null
-                    )
-                }
+                _state.update { it.withAvailable(update, now) }
                 if (notifyOnBackground) {
                     val lastNotified = prefs.getString(KEY_LAST_NOTIFIED_TAG, null)
                     if (lastNotified != update.tagName) {
@@ -195,7 +185,7 @@ class AppUpdater(private val appContext: Context) {
             _state.update {
                 it.copy(
                     checking = false,
-                    statusMessage = null,
+                    statusMessage = if (userInitiated) null else it.statusMessage,
                     error = if (userInitiated) "Could not check for updates: ${e.message ?: "network error"}" else null
                 )
             }
@@ -368,7 +358,8 @@ class AppUpdater(private val appContext: Context) {
         private const val NOTIFICATION_CHANNEL_ID = "app_updates"
         private const val NOTIFICATION_ID = 2001
         private const val CHECK_INTERVAL_HOURS = 24L
-        private val CHECK_INTERVAL_MS = TimeUnit.HOURS.toMillis(CHECK_INTERVAL_HOURS)
+        /** Turning the phone or coming back from a system page opens the app again, and GitHub allows 60 checks an hour. */
+        private const val OPEN_AGAIN_MS = 60_000L
 
         private const val KEY_LAST_CHECK_MS = "last_check_ms"
         private const val KEY_LAST_NOTIFIED_TAG = "last_notified_tag"
@@ -381,6 +372,23 @@ class AppUpdater(private val appContext: Context) {
         private const val KEY_AVAIL_APK_NAME = "avail_apk_name"
         private const val KEY_AVAIL_APK_SIZE = "avail_apk_size"
         private const val KEY_AVAIL_HTML_URL = "avail_html_url"
+
+        internal fun shouldCheckOnOpen(state: UpdateUiState, nowMs: Long): Boolean =
+            !state.checking && state.downloadProgress == null && nowMs - state.lastCheckedMs !in 0 until OPEN_AGAIN_MS
+
+        /** What is known about a version already, such as its download, stays; that of an older one does not. */
+        internal fun UpdateUiState.withAvailable(update: UpdateRelease, nowMs: Long): UpdateUiState {
+            val known = available?.tagName == update.tagName
+            return copy(
+                checking = false,
+                lastCheckedMs = nowMs,
+                available = update,
+                downloadedApkPath = downloadedApkPath.takeIf { known },
+                statusMessage = if (known && downloadedApkPath != null) statusMessage
+                else "New ${if (update.isBeta) "beta " else ""}version available: ${update.versionName}",
+                error = null
+            )
+        }
 
         /**
          * Queries GitHub Releases (`/releases?per_page=10`) so beta/prerelease builds are included

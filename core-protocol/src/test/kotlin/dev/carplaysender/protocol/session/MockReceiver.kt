@@ -73,6 +73,10 @@ class MockReceiver(private val setupCode: String = "3939") : AutoCloseable {
     @Volatile var neverListDisplays: Boolean = false
     /** When non-null, rejects /pair-setup and /pair-verify with 403 unless X-Apple-HKP matches. */
     @Volatile var requiredHkp: String? = null
+    /** When true, answers 455 to GET /info until the connection is encrypted. */
+    @Volatile var refuseInfoBeforeAuth: Boolean = false
+    /** When true, answers 455 to pairing as well. */
+    @Volatile var refusePairing: Boolean = false
     /** When true, accepts the session SETUP and then hangs up, as a Mini without a Bluetooth link does. */
     @Volatile var hangUpAfterSetup: Boolean = false
     val iap2TunnelAuthenticated = LinkedBlockingQueue<Boolean>()
@@ -136,6 +140,11 @@ class MockReceiver(private val setupCode: String = "3939") : AutoCloseable {
                 if (hkpRequired != null && (path == "/pair-setup" || path == "/pair-verify") && actualHkp != hkpRequired) {
                     val forbidden = "RTSP/1.0 403 Forbidden\r\nCSeq: ${request.cSeq}\r\nContent-Length: 0\r\n\r\n".toByteArray()
                     socket.getOutputStream().write(cipher?.encrypt(forbidden) ?: forbidden)
+                    continue
+                }
+                if (cipher == null && (path == "/info" && refuseInfoBeforeAuth || path.startsWith("/pair-") && refusePairing)) {
+                    val refused = "RTSP/1.0 455 Method Not Valid In This State\r\nCSeq: ${request.cSeq}\r\nContent-Length: 0\r\n\r\n"
+                    socket.getOutputStream().write(refused.toByteArray())
                     continue
                 }
                 if (request.method == "SETUP" && refuses(request)) {

@@ -1,6 +1,8 @@
 package dev.carplaysender.protocol.iap2
 
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import dev.carplaysender.protocol.api.ByteStreamTransport
 import dev.carplaysender.protocol.api.WifiCredentials
@@ -8,6 +10,7 @@ import dev.carplaysender.protocol.session.ProtocolLog
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
 import java.security.SecureRandom
@@ -24,7 +27,7 @@ class CarPlayEndpoint(
     val publicKey: ByteArray? = null
 )
 
-/** Wi-Fi AP credentials obtained from iAP2 `0x5703` before `0x4301` has arrived. */
+/** Wi-Fi AP credentials from iAP2 `0x5703`, or from `0x4301` for cars that send only that. */
 data class InitialWifiSetup(
     val accessoryName: String,
     val wifi: WifiCredentials
@@ -36,11 +39,13 @@ class CarPlayStartInfo(
     val passphraseOverride: String?,
     val hosts: List<String>,
     val port: Int,
-    val publicKey: ByteArray?
+    val publicKey: ByteArray?,
+    val channel: Int? = null
 ) {
     fun mergeWifi(base: WifiCredentials): WifiCredentials = base.copy(
         ssid = ssidOverride?.takeIf { it.isNotEmpty() } ?: base.ssid,
-        passphrase = passphraseOverride?.takeIf { it.isNotEmpty() } ?: base.passphrase
+        passphrase = passphraseOverride?.takeIf { it.isNotEmpty() } ?: base.passphrase,
+        channel = base.channel ?: channel
     )
 }
 
@@ -56,24 +61,28 @@ class Iap2Bootstrap(
     private val startSessionTimeoutMs: Long = START_SESSION_TIMEOUT_MS,
     private val deviceUuid: String = UUID.randomUUID().toString().uppercase(),
     nowPlaying: StateFlow<TrackInfo?> = MutableStateFlow(null),
+    private val deviceName: String? = null,
+    private val wifiRequestRepeatMs: Long = WIFI_REQUEST_REPEAT_MS,
     private val log: ProtocolLog
 ) {
     constructor(transport: ByteStreamTransport, log: ProtocolLog) : this(transport, START_SESSION_TIMEOUT_MS, log = log)
-    constructor(transport: ByteStreamTransport, deviceUuid: String, nowPlaying: StateFlow<TrackInfo?>, log: ProtocolLog) :
-        this(transport, START_SESSION_TIMEOUT_MS, deviceUuid, nowPlaying, log)
+    constructor(
+        transport: ByteStreamTransport, deviceUuid: String, nowPlaying: StateFlow<TrackInfo?>, deviceName: String? = null, log: ProtocolLog
+    ) : this(transport, START_SESSION_TIMEOUT_MS, deviceUuid, nowPlaying, deviceName, log = log)
 
     private val link = Iap2DeviceLink(transport, log)
     private val songs = NowPlayingUpdates(nowPlaying, log, "IAP2")
     private var takesSongs = false
     private val _startSession = MutableStateFlow<CarPlayStartInfo?>(null)
 
-    /** Latest `0x4301` (`CarPlayStartSession`) received during [keepAlive], if any. */
+    /** Latest `0x4301` (`CarPlayStartSession`) received during [negotiateWifi] or [keepAlive], if any. */
     val startSession: StateFlow<CarPlayStartInfo?> = _startSession.asStateFlow()
 
     /**
      * Completes iAP2 link setup, identification, authentication, Wi-Fi config (`0x5702`/`0x5703`),
      * and CarPlay availability (`0x4E0D`, `0x4300`) WITHOUT blocking on `0x4301` or cancelling any
-     * socket read. Call [keepAlive] immediately afterward so the Bluetooth iAP2 link stays alive
+     * socket read. Only a car that never sends `0x5703` is waited on for `0x4301`, which then
+     * carries the Wi-Fi details. Call [keepAlive] immediately afterward so the Bluetooth iAP2 link stays alive
      * while joining Wi-Fi and any `0x4301` is captured in [startSession].
      */
     suspend fun negotiateWifi(): InitialWifiSetup = withTimeoutOrNull(TIMEOUT_MS) {
@@ -110,9 +119,25 @@ class Iap2Bootstrap(
         if (rxFromDev.isEmpty() || Iap2Constants.MSG_DEVICE_UUID_UPDATE in rxFromDev) {
             send(Iap2Constants.MSG_DEVICE_UUID_UPDATE, Iap2Param(0, deviceUuid.toByteArray(Charsets.UTF_8) + 0))
         }
+        if (Iap2Constants.MSG_DEVICE_INFO_UPDATE in rxFromDev && !deviceName.isNullOrEmpty()) {
+            send(Iap2Constants.MSG_DEVICE_INFO_UPDATE, Iap2Param(0, deviceName.toByteArray(Charsets.UTF_8) + 0))
+        }
+
+        // Some cars, such as an XPeng G6, never send 0x5703. They wait for 0x4300 and then give the
+        // Wi-Fi details in 0x4301.
+        if (Iap2Constants.MSG_CARPLAY_START_SESSION in sentByAcc && Iap2Constants.MSG_ACCESSORY_WIFI_CONFIG !in sentByAcc) {
+            log.info("IAP2", "This car gives its Wi-Fi details only when it starts CarPlay (0x4301)")
+            if (Iap2Constants.MSG_WIRELESS_CARPLAY_UPDATE in rxFromDev) {
+                send(Iap2Constants.MSG_WIRELESS_CARPLAY_UPDATE, Iap2Param(0, byteArrayOf(1)))
+            }
+            sendAvailability()
+            val info = onStartSession(await(Iap2Constants.MSG_CARPLAY_START_SESSION))
+            return@withTimeoutOrNull InitialWifiSetup(name, info.mergeWifi(WifiCredentials(ssid = "", passphrase = "")))
+        }
+
         send(Iap2Constants.MSG_REQUEST_ACCESSORY_WIFI_CONFIG)
         send(Iap2Constants.MSG_WIRELESS_CARPLAY_UPDATE, Iap2Param(0, byteArrayOf(1)))
-        val wifiMsg = await(Iap2Constants.MSG_ACCESSORY_WIFI_CONFIG)
+        val wifiMsg = awaitWifiConfig()
         val wifi = wifiConfig(wifiMsg)
         val sec = wifiMsg.param(Iap2Constants.WIFI_CONFIG_PARAM_SECURITY_TYPE)?.asUnsigned()
         log.info(
@@ -121,20 +146,41 @@ class Iap2Bootstrap(
         )
 
         if (rxFromDev.isEmpty() || Iap2Constants.MSG_CARPLAY_AVAILABILITY in rxFromDev) {
-            val wireless = Iap2ControlMessage.encodeParams(listOf(Iap2Param(0, byteArrayOf(1))))
-            send(Iap2Constants.MSG_CARPLAY_AVAILABILITY, Iap2Param(1, wireless))
+            sendAvailability()
         }
         InitialWifiSetup(accessoryName = name, wifi = wifi)
     } ?: throw IOException("Head unit did not complete the Bluetooth setup in time")
+
+    private suspend fun sendAvailability() {
+        val wireless = Iap2ControlMessage.encodeParams(listOf(Iap2Param(0, byteArrayOf(1))))
+        send(Iap2Constants.MSG_CARPLAY_AVAILABILITY, Iap2Param(1, wireless))
+    }
+
+    /**
+     * Waits for `0x5703`. An iPhone announces wireless CarPlay before it asks for the Wi-Fi details,
+     * so a car may drop our first `0x5702`, which goes out before `0x4E0D`. Asking again helps then.
+     */
+    private suspend fun awaitWifiConfig(): Iap2ControlMessage = coroutineScope {
+        val repeat = launch {
+            while (true) {
+                delay(wifiRequestRepeatMs)
+                link.awaitRoom()
+                // Cancelling a write would close the link.
+                withContext(NonCancellable) { send(Iap2Constants.MSG_REQUEST_ACCESSORY_WIFI_CONFIG) }
+            }
+        }
+        await(Iap2Constants.MSG_ACCESSORY_WIFI_CONFIG).also { repeat.cancel() }
+    }
 
     suspend fun negotiate(): CarPlayEndpoint {
         val initial = negotiateWifi()
         // BMW/Mini NBT Evo units send 0x5703 with Wi-Fi AP credentials and may not send 0x4301
         // before Wi-Fi joins. Callers that want to keep the Bluetooth link alive should use
         // negotiateWifi() + keepAlive() instead of timing out a blocking read here.
-        val start = withTimeoutOrNull(startSessionTimeoutMs) { await(Iap2Constants.MSG_CARPLAY_START_SESSION) }
+        val info = _startSession.value
+            ?: withTimeoutOrNull(startSessionTimeoutMs) { onStartSession(await(Iap2Constants.MSG_CARPLAY_START_SESSION)) }
 
-        return if (start == null) {
+        return if (info == null) {
             if (initial.wifi.ssid.isEmpty()) throw IOException("Head unit sent no Wi-Fi network name")
             log.info("IAP2", "No 0x4301 received; continuing with Wi-Fi '${initial.wifi.ssid}' on port $DEFAULT_AIRPLAY_PORT")
             CarPlayEndpoint(
@@ -145,7 +191,6 @@ class Iap2Bootstrap(
                 publicKey = null
             )
         } else {
-            val info = parseStartSession(start)
             val wifi = info.mergeWifi(initial.wifi)
             if (wifi.ssid.isEmpty()) throw IOException("Head unit sent no Wi-Fi network name")
             CarPlayEndpoint(
@@ -167,15 +212,19 @@ class Iap2Bootstrap(
         link.serve { message ->
             log.rx("IAP2", "Message 0x%04X".format(message.messageId))
             songs.onMessage(message)
-            if (message.messageId == Iap2Constants.MSG_CARPLAY_START_SESSION) {
-                val info = parseStartSession(message)
-                log.info(
-                    "IAP2",
-                    "StartSession: hosts=${info.hosts.ifEmpty { listOf("(none)") }} port=${info.port} hasKey=${info.publicKey != null}"
-                )
-                _startSession.value = info
-            }
+            if (message.messageId == Iap2Constants.MSG_CARPLAY_START_SESSION) onStartSession(message)
         }
+    }
+
+    private fun onStartSession(message: Iap2ControlMessage): CarPlayStartInfo {
+        val info = parseStartSession(message)
+        log.info(
+            "IAP2",
+            "StartSession: hosts=${info.hosts.ifEmpty { listOf("(none)") }} port=${info.port} " +
+                "hasWifi=${!info.ssidOverride.isNullOrEmpty()} hasKey=${info.publicKey != null}"
+        )
+        _startSession.value = info
+        return info
     }
 
     private fun parseStartSession(start: Iap2ControlMessage): CarPlayStartInfo {
@@ -187,7 +236,8 @@ class Iap2Bootstrap(
             hosts = group.filter { it.id == 3 }.map { it.asUtf8String() }.filter { it.isNotEmpty() },
             port = start.param(2)?.asUnsigned()?.takeIf { it in 1..65535 }?.toInt() ?: DEFAULT_AIRPLAY_PORT,
             publicKey = start.param(4)?.asUtf8String()?.takeIf { it.matches(KEY_HEX) }
-                ?.chunked(2)?.map { it.toInt(16).toByte() }?.toByteArray()
+                ?.chunked(2)?.map { it.toInt(16).toByte() }?.toByteArray(),
+            channel = group.firstOrNull { it.id == 2 }?.takeIf { it.data.size in setOf(1, 2, 4) }?.asUnsigned()?.toInt()?.takeIf { it > 0 }
         )
     }
 
@@ -225,6 +275,7 @@ class Iap2Bootstrap(
     private companion object {
         const val TIMEOUT_MS = 30_000L
         const val START_SESSION_TIMEOUT_MS = 3_000L
+        const val WIFI_REQUEST_REPEAT_MS = 4_000L
         const val DEFAULT_AIRPLAY_PORT = 7000
         val KEY_HEX = Regex("[0-9a-fA-F]{64}")
     }

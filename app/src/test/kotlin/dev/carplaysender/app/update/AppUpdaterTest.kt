@@ -10,6 +10,28 @@ import org.robolectric.RobolectricTestRunner
 
 @RunWith(RobolectricTestRunner::class)
 class AppUpdaterTest {
+    private fun release(version: String) = UpdateRelease("v$version", version, version, "", true, null, null, 0L, "")
+
+    @Test
+    fun `every opening checks, but not twice in a row or during a download`() {
+        val now = 10_000_000L
+        assertTrue(AppUpdater.shouldCheckOnOpen(UpdateUiState(lastCheckedMs = 0L), now))
+        assertTrue(AppUpdater.shouldCheckOnOpen(UpdateUiState(lastCheckedMs = now - 61_000L), now))
+        assertTrue("a clock set back must not stop checks", AppUpdater.shouldCheckOnOpen(UpdateUiState(lastCheckedMs = now + 1_000L), now))
+        assertFalse(AppUpdater.shouldCheckOnOpen(UpdateUiState(lastCheckedMs = now - 1_000L), now))
+        assertFalse(AppUpdater.shouldCheckOnOpen(UpdateUiState(checking = true), now))
+        assertFalse(AppUpdater.shouldCheckOnOpen(UpdateUiState(downloadProgress = .5f), now))
+    }
+
+    @Test
+    fun `a check keeps a finished download of the same version only`() = with(AppUpdater.Companion) {
+        val ready = UpdateUiState(available = release("9.0.0"), downloadedApkPath = "a.apk", statusMessage = "Ready to install 9.0.0")
+        val same = ready.withAvailable(release("9.0.0"), 1L)
+        assertEquals("a.apk" to "Ready to install 9.0.0", same.downloadedApkPath to same.statusMessage)
+        val newer = ready.withAvailable(release("9.0.1"), 1L)
+        assertEquals(null, newer.downloadedApkPath)
+        assertEquals("New beta version available: 9.0.1", newer.statusMessage)
+    }
 
     @Test
     fun `semantic beta version ordering works across alpha beta rc and stable`() {

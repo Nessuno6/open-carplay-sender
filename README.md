@@ -31,11 +31,13 @@ Taken on a tablet with a CarPlay receiver app. The contacts are made up.
 - **Light and dark look**: Follows the car's day and night mode, or choose one in the car settings.
 - **App combinations**: Opens two or three apps together from the bar at the bottom, such as Maps 70%, Spotify 15% and favourite contacts 15%. Set them up in the phone app.
 - **Messages** (off by default): Shows new messages on the car screen, reads them aloud in their own language and sends your quick replies. Messages are not stored.
-- **In-app beta auto-updates**: Checks GitHub Releases (including beta prereleases) automatically every 24 hours via `WorkManager` and on app launch, notifies when a new beta is published, and downloads + installs the APK in-app via `FileProvider`.
+- **In-app beta auto-updates**: Checks GitHub Releases (including beta prereleases) every time you open the app and every 24 hours via `WorkManager`, notifies when a new beta is published, and downloads + installs the APK in-app via `FileProvider`.
 
 ## Download
 
 Get the latest APK from [Releases](https://github.com/Nessuno6/open-carplay-sender/releases). After that, the app updates itself.
+
+The first time, the app shows how to set it up. The most important step: **pair and connect the phone and the car over normal Bluetooth first**, as for calls and music, then tap the car's name under **Cars**. You can read it again under **Settings → How to use**.
 
 ## Requirements
 

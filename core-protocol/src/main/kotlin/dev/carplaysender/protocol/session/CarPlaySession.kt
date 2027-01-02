@@ -129,24 +129,32 @@ class CarPlaySession(
      * @param expectedKey the head unit's long-term key if it is known from a trusted channel, such as
      *   the paired Bluetooth link. Without it, the first pairing is trust on first use, because all
      *   CarPlay head units share one setup code.
+     * @param knownAs what to store the pairing under if the head unit does not say who it is before pairing.
      */
-    suspend fun run(host: String, port: Int, expectedKey: ByteArray? = null) {
+    suspend fun run(host: String, port: Int, expectedKey: ByteArray? = null, knownAs: String = host) {
         val control = network.openTcp(host, port)
         try {
             val rtsp = RtspClient(control, hostPort(host, port), log)
             onStage(SessionStage.RtspSetup("GET /info"))
-            val preAuthPlist = try {
-                rtsp.request("GET", "/info")
+            val preInfo = try {
+                val plist = rtsp.request("GET", "/info").bodyAsPlist()
+                log.info("INFO", "Pre-auth: ${ReceiverInfo.summarize(plist)}")
+                ReceiverInfo.parseIdentity(plist).also { log.info("INFO", "${it.name} (${it.model}, AirPlay ${it.sourceVersion})") }
             } catch (e: RtspStatusException) {
-                throw e
+                if (e.status !in INFO_NEEDS_PAIRING) throw e
+                // Nothing in this answer is needed to pair, and it is asked for again afterwards.
+                log.info("INFO", "No /info before pairing (${e.status}); pairing first")
+                ReceiverIdentityInfo("CarPlay receiver", knownAs, model = "", sourceVersion = "", features = 0L)
             } catch (e: IOException) {
                 throw ReceiverNotReadyException("no answer", e)
-            }.bodyAsPlist()
-            log.info("INFO", "Pre-auth: ${ReceiverInfo.summarize(preAuthPlist)}")
-            val preInfo = ReceiverInfo.parseIdentity(preAuthPlist)
-            log.info("INFO", "${preInfo.name} (${preInfo.model}, AirPlay ${preInfo.sourceVersion})")
+            }
 
-            val keys = authenticate(rtsp, preInfo, expectedKey)
+            val keys = try {
+                authenticate(rtsp, preInfo, expectedKey)
+            } catch (e: RtspStatusException) {
+                if (e.status != NOT_VALID_IN_THIS_STATE) throw e
+                throw ReceiverNotReadyException("it answered ${e.status} to pairing", e)
+            }
             rtsp.enableEncryption(HapEncryptedStream(keys.controllerToAccessoryKey, keys.accessoryToControllerKey))
             log.info("CRYPTO", "Control channel encrypted")
             // The first answer came from an unauthenticated peer; only this one may be trusted.
@@ -937,6 +945,9 @@ class CarPlaySession(
         /** AirPlay protocol level this sender follows, not a product claim. */
         const val PROTOCOL_VERSION = "980.67.2"
         const val STREAM_IAP2 = 130L
+        const val NOT_VALID_IN_THIS_STATE = 455
+        /** Answers to an early `/info` that may only mean "pair first". */
+        val INFO_NEEDS_PAIRING = setOf(401, 403, NOT_VALID_IN_THIS_STATE, 470)
         const val IAP2_CLIENT_TYPE_UUID = "E9459FD0-BCAD-4C45-820F-1E72447EF2F2"
         const val FEEDBACK_MS = 1_000L
         const val UDP_KEEPALIVE_MS = 5_000L

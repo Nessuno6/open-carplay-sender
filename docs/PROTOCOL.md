@@ -116,18 +116,21 @@ A parameter may itself contain a list of parameters, called a group. Strings are
 
 The app never sends the two refusals, `0x1D03` and `0xAA04`.
 
-`0x4301` tells the phone where to connect. Group 1 holds the SSID (0), passphrase (1) and one or more addresses (3). Parameter 2 is the port, 7000 if absent, and parameter 4 is the car's long-term public key as 64 hex digits.
+`0x4301` tells the phone where to connect. Group 1 holds the SSID (0), passphrase (1), channel (2) and one or more addresses (3). Parameter 2 is the port, 7000 if absent, and parameter 4 is the car's long-term public key as 64 hex digits.
 
 ### Order of messages
 
 1. `0x1D00` → wait for `0x1D01` → `0x1D02`
 2. `0xAA00` → wait for `0xAA01` → `0xAA02` → wait for `0xAA03` → `0xAA05`. The challenge is 20 bytes for an RSA certificate and 32 bytes otherwise.
 3. `0x4E0C`, if the car lists it or lists nothing
-4. `0x5702`, then `0x4E0D`, then wait for `0x5703`
-5. `0x4300`, if the car lists it or lists nothing
-6. Wait up to 1.5 seconds for `0x4301`, then join the Wi-Fi either way. The Bluetooth link stays open and a later `0x4301` is still used.
+4. `0x4E09`, if the car lists it
+5. `0x5702`, then `0x4E0D`, then wait for `0x5703`. `0x5702` is repeated every 4 seconds, because an iPhone sends `0x4E0D` first and a car may ignore a request that comes before it (**Assumed**)
+6. `0x4300`, if the car lists it or lists nothing
+7. Wait up to 1.5 seconds for `0x4301`, then join the Wi-Fi either way. The Bluetooth link stays open and a later `0x4301` is still used.
 
-The whole exchange up to step 5 has 30 seconds.
+The whole exchange up to step 6 has 30 seconds.
+
+**Cars without `0x5703`.** An XPeng G6 lists `0x4301` among the messages it sends, but not `0x5703`, and does not accept `0x5702`. For such a car, steps 5 and 6 become: `0x4E0D` if the car lists it, `0x4300`, then wait for `0x4301` and take the Wi-Fi details from it. Status: **Unit-tested**.
 
 **Here the car authenticates itself, not the phone.** That is why no Apple certificate or chip is needed in the phone. The app asks for the certificate because cars expect it, but it does not check it, so this step proves nothing about the car.
 
@@ -191,6 +194,8 @@ It is sent twice: before pairing, when the answer cannot be trusted and serves o
 | `audioFormats` | Per stream: `type`, `audioType`, `audioOutputFormats`, `audioInputFormats` |
 | `modes` | Who owns the screen and sound at first. Only logged |
 | `keepAliveSendStatsAsBody` | Chooses the keep-alive form in [section 14](#14-keeping-the-session-alive-and-ending-it) |
+
+A tablet receiver (AirPlay 320.17.6) answers the first `/info` with 455. On 401, 403, 455 or 470 the app pairs without it and stores the pairing under the car's Bluetooth address, or its network address without Bluetooth. If pairing gets 455 too, it tries again for up to 25 seconds. Status: **Unit-tested**; whether pairing first satisfies that receiver is **Assumed**.
 
 Some cars leave out `displays` (**Car-specific**). The app then asks again with a `qualifier` list naming the keys it wants, then with the headers of an older AirPlay client, and again after the session SETUP. If the display is still missing it assumes 800×480 at 60 fps.
 

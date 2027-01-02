@@ -359,6 +359,35 @@ class CarPlaySessionTest {
     }
 
     @Test
+    fun `a head unit that answers 455 to info before pairing is paired with first, and known the next time`() = runBlocking {
+        receiver.refuseInfoBeforeAuth = true
+        suspend fun connect(): List<String> {
+            receiver.requests.clear()
+            val delegate = Delegate()
+            val running = async(Dispatchers.Default) { session(delegate).run("127.0.0.1", receiver.port, knownAs = "11:22:33:44:55:66") }
+            withTimeout(10_000) { delegate.ready.await() }
+            receiver.endSession()
+            withTimeout(5_000) { running.await() }
+            return receiver.requests.toList()
+        }
+        val first = connect()
+        assertEquals("GET /info (clear)", first.first())
+        assertEquals(3, first.count { "/pair-setup" in it })
+        assertEquals(setOf("11:22:33:44:55:66"), store.saved.keys)
+        assertTrue(connect().none { "/pair-setup" in it })
+    }
+
+    @Test
+    fun `a head unit that answers 455 to everything is reported as not ready`() {
+        receiver.refuseInfoBeforeAuth = true
+        receiver.refusePairing = true
+        assertThrows<ReceiverNotReadyException> {
+            runBlocking { withTimeout(10_000) { session(Delegate()).run("127.0.0.1", receiver.port) } }
+        }
+        assertTrue(store.saved.isEmpty())
+    }
+
+    @Test
     fun `a head unit that hangs up after SETUP is reported as not ready`() {
         receiver.neverListDisplays = true
         receiver.hangUpAfterSetup = true

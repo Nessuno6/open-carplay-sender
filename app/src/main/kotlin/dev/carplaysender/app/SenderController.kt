@@ -97,12 +97,14 @@ class SenderController(
     private val _log = MutableStateFlow(RecentLog(diagnostics?.loadRecentEntries().orEmpty()))
     private val _listenOnlyBluetooth = MutableStateFlow(store.listenOnlyBluetooth)
     private val _autoConnect = MutableStateFlow(store.autoConnect)
+    private val _guideSeen = MutableStateFlow(store.guideSeen)
     private val _phoneBluetoothAddress = MutableStateFlow(store.phoneBluetoothAddress)
     private val _lastVehicle = MutableStateFlow(store.lastConnectedVehicle)
     val stage: StateFlow<SessionStage> = _stage.asStateFlow()
     val log: StateFlow<RecentLog> = _log.asStateFlow()
     val listenOnlyBluetooth: StateFlow<Boolean> = _listenOnlyBluetooth.asStateFlow()
     val autoConnect: StateFlow<Boolean> = _autoConnect.asStateFlow()
+    val guideSeen: StateFlow<Boolean> = _guideSeen.asStateFlow()
     val phoneBluetoothAddress: StateFlow<String?> = _phoneBluetoothAddress.asStateFlow()
     val lastVehicle: StateFlow<LastConnectedVehicle?> = _lastVehicle.asStateFlow()
     val target = MutableStateFlow<Target?>(null)
@@ -232,6 +234,11 @@ class SenderController(
     fun setAutoConnect(enabled: Boolean) {
         store.autoConnect = enabled
         _autoConnect.value = enabled
+    }
+
+    fun setGuideSeen(seen: Boolean) {
+        store.guideSeen = seen
+        _guideSeen.value = seen
     }
 
     /** True if the device that just connected is a car to start CarPlay with, and nothing is running yet. */
@@ -367,7 +374,7 @@ class SenderController(
         }
         try {
             _stage.value = SessionStage.BluetoothIap2("Setting up with $unitName")
-            val bootstrap = Iap2Bootstrap(link, store.identity.id, nowPlaying, protocolLog)
+            val bootstrap = Iap2Bootstrap(link, store.identity.id, nowPlaying, deviceName(), protocolLog)
             val initial = bootstrap.negotiateWifi()
             coroutineScope {
                 val service = launch {
@@ -595,7 +602,8 @@ class SenderController(
             coroutineScope {
                 val watch = launch { screen.failure.await() }
                 val follow = launch { screen.followShizuku() }
-                CarPlaySession(network, store.identity, store, sender, screen, protocolLog, nowPlaying) { _stage.value = it }.run(host, port, expectedKey)
+                CarPlaySession(network, store.identity, store, sender, screen, protocolLog, nowPlaying) { _stage.value = it }
+                    .run(host, port, expectedKey, knownAs = vehicle?.addressOrHost ?: host)
                 watch.cancel()
                 follow.cancel()
             }

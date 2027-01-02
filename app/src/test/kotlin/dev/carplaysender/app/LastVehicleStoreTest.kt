@@ -4,7 +4,9 @@ import android.content.Context
 import dev.carplaysender.transport.LastConnectedVehicle
 import dev.carplaysender.transport.SenderStore
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -32,6 +34,18 @@ class LastVehicleStoreTest {
 
         store.lastConnectedVehicle = null
         assertNull(SenderStore(context).lastConnectedVehicle)
+    }
+
+    @Test
+    fun guideOpensOnceAndNotForWhoAlreadyUsedACar() {
+        val context: Context = RuntimeEnvironment.getApplication()
+        val store = SenderStore(context)
+        assertFalse(store.guideSeen)
+        store.lastConnectedVehicle = LastConnectedVehicle(LastConnectedVehicle.Kind.BLUETOOTH, "Car", "AA:BB:CC:DD:EE:FF")
+        assertTrue(store.guideSeen)
+        store.lastConnectedVehicle = null
+        store.guideSeen = true
+        assertTrue(SenderStore(context).guideSeen)
     }
 
     @Test

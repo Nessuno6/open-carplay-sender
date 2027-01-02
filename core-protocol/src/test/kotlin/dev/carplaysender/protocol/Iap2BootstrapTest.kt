@@ -101,7 +101,11 @@ class Iap2BootstrapTest {
 
     private fun text(id: Int, value: String) = Iap2Param(id, value.toByteArray() + 0)
 
-    private fun <T> withAccessory(script: Accessory.() -> Unit, block: suspend (Iap2Bootstrap) -> T): T =
+    private fun <T> withAccessory(
+        script: Accessory.() -> Unit,
+        create: (BlockingStreamTransport) -> Iap2Bootstrap = { Iap2Bootstrap(it) { } },
+        block: suspend (Iap2Bootstrap) -> T
+    ): T =
         ServerSocket(0).use { server ->
             var failure: Throwable? = null
             val accessory = thread(isDaemon = true) {
@@ -109,7 +113,7 @@ class Iap2BootstrapTest {
             }
             val socket = Socket("127.0.0.1", server.localPort)
             try {
-                runBlocking { block(Iap2Bootstrap(BlockingStreamTransport(socket)) { }) }
+                runBlocking { block(create(BlockingStreamTransport(socket))) }
             } finally {
                 accessory.join(3000)
                 socket.close()
@@ -322,6 +326,64 @@ class Iap2BootstrapTest {
         }) { it.negotiateWifi() }
         assertTrue(capturedUuid.isNotBlank())
         assertTrue(!saw4300)
+    }
+
+    private fun Accessory.identifyAs(name: String, sends: List<Int>, accepts: List<Int>) {
+        fun ids(list: List<Int>) = list.flatMap { listOf((it shr 8).toByte(), it.toByte()) }.toByteArray()
+        expect(0x1D00)
+        send(0x1D01, text(0, name), Iap2Param(6, ids(sends)), Iap2Param(7, ids(accepts)))
+        expect(0x1D02)
+        expect(0xAA00)
+        send(0xAA01, Iap2Param(0, ByteArray(900) { 1 }))
+        expect(0xAA02)
+        send(0xAA03, Iap2Param(0, ByteArray(64)))
+        expect(0xAA05)
+    }
+
+    @Test
+    fun `a car without 0x5703, such as an XPeng G6, gives its Wi-Fi in 0x4301`() {
+        var deviceName = ""
+        val seenByCar = mutableListOf<Int>()
+        val (initial, start) = withAccessory({
+            open(window = 3, maxPacket = 1532)
+            identifyAs(
+                "XPeng",
+                sends = listOf(0xAA06, 0x4154, 0x4156, 0x415B, 0x415C, 0x4301),
+                accepts = listOf(0x4E09, 0x4300, 0x4E0C, 0x4E0B, 0x4155)
+            )
+            expect(0x4E0C)
+            deviceName = expect(0x4E09).param(0)!!.asUtf8String()
+            assertEquals(1, expect(0x4300).param(1)!!.asGroup().single().asUnsigned())
+            val wireless = Iap2ControlMessage.encodeParams(
+                listOf(text(0, "XPENG"), text(1, "secret123"), Iap2Param(2, byteArrayOf(36)), text(3, "192.168.5.1"))
+            )
+            send(0x4301, Iap2Param(1, wireless), Iap2Param(2, byteArrayOf(0, 0, 0x1B, 0x58)))
+            seenByCar += seen
+        }, { Iap2Bootstrap(it, deviceName = "My phone") { } }) { it.negotiateWifi() to it.startSession.value }
+
+        assertEquals("My phone", deviceName)
+        assertEquals("XPENG" to "secret123", initial.wifi.ssid to initial.wifi.passphrase)
+        assertEquals(36, initial.wifi.channel)
+        assertEquals(listOf("192.168.5.1"), start!!.hosts)
+        assertTrue(seenByCar.none { it == 0x5702 || it == 0x4E0D }, "sent a message this car does not accept")
+    }
+
+    @Test
+    fun `the Wi-Fi details are asked for again if the car ignored the first request`() {
+        val wifi = withAccessory({
+            open(window = 3, maxPacket = 5000)
+            identifyAs(
+                "Nissan",
+                sends = listOf(0xAA01, 0xAA03, 0xAA06, 0x5703),
+                accepts = listOf(0xAA00, 0xAA02, 0xAA04, 0xAA05, 0x4E09, 0x4E0D, 0x4E0E, 0x5702)
+            )
+            expect(0x5702)
+            expect(0x4E0D)
+            expect(0x5702)
+            send(0x5703, text(1, "NISSAN"), text(2, "secret123"))
+            Thread.sleep(200)
+        }, { Iap2Bootstrap(it, wifiRequestRepeatMs = 100L) { } }) { it.negotiateWifi().wifi }
+        assertEquals("NISSAN", wifi.ssid)
     }
 
     @Test

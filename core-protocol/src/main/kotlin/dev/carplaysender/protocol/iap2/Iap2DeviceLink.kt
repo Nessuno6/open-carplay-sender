@@ -110,6 +110,9 @@ class Iap2DeviceLink(
         }
     }
 
+    /** Waits until one more packet may be sent, for a coroutine that sends while another one is in [receive]. */
+    suspend fun awaitRoom() { acked.first(::hasRoom) }
+
     private fun hasRoom(ackedSeq: Int) = !peerWantsAcks || ((sentSeq - ackedSeq) and 0xFF) < window
 
     /** Hands every further message to [onMessage]. Only this reads from now on. */

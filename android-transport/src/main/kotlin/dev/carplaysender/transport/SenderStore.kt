@@ -68,6 +68,11 @@ class SenderStore(context: Context) : PairingStore {
         get() = prefs.getBoolean("auto_connect", true)
         set(value) { prefs.edit().putBoolean("auto_connect", value).apply() }
 
+    /** Whether the guide for the first connection was closed. Who already used a car does not need it. */
+    var guideSeen: Boolean
+        get() = prefs.getBoolean("guide_seen", lastConnectedVehicle != null)
+        set(value) { prefs.edit().putBoolean("guide_seen", value).apply() }
+
     /** Bluetooth addresses of cars that have run a CarPlay session. */
     val knownCars: Set<String>
         get() = prefs.getStringSet("known_cars", null)?.toSet()

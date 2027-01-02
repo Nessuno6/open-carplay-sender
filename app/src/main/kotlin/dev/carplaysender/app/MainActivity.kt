@@ -18,11 +18,14 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.togetherWith
 import androidx.core.content.FileProvider
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -30,6 +33,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import dev.carplaysender.app.preview.AppDisplayActivity
 import dev.carplaysender.app.update.UpdateUiState
+import dev.carplaysender.dashboard.oneui.OneUiNavTransitions
 import dev.carplaysender.dashboard.style.AppTheme
 import dev.carplaysender.launcher.CarPreferences
 import dev.carplaysender.protocol.api.DiscoveredReceiver
@@ -39,6 +43,7 @@ import dev.carplaysender.transport.BluetoothBootstrapLink
 import dev.carplaysender.transport.NsdReceiverDiscovery
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -64,11 +69,11 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
-        updater.checkIfDue()
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.RESUMED) {
                 shizuku.recheck()
-                shizuku.state.collect { state ->
+                // The guide explains Shizuku first and has a button for it.
+                combine(shizuku.state, controller.guideSeen) { state, guideSeen -> state.takeIf { guideSeen } }.collect { state ->
                     if (state == ShizukuState.NeedsPermission && !promptedShizukuThisLaunch) {
                         promptedShizukuThisLaunch = true
                         shizuku.requestPermission()
@@ -100,63 +105,91 @@ class MainActivity : ComponentActivity() {
                 val lastCrashSummary by diagnostics.lastCrashSummary.collectAsStateWithLifecycle()
                 val autoConnect by controller.autoConnect.collectAsStateWithLifecycle()
                 val saveLogs by diagnostics.savingEnabled.collectAsStateWithLifecycle()
-                SenderScreen(
-                    stage = stage,
-                    target = target,
-                    showing = showing,
-                    lastVehicle = lastVehicle,
-                    log = controller.log,
-                    lastCrashSummary = lastCrashSummary,
-                    paired = paired,
-                    receivers = receivers,
-                    listenOnlyBluetooth = listenOnlyBluetooth,
-                    phoneBluetoothAddress = phoneBluetoothAddress,
-                    updateState = updateState,
-                    shizukuState = shizukuState,
-                    onRequestShizuku = { shizuku.requestPermission() },
-                    onOpenShizukuApp = ::openShizukuApp,
-                    onRecheckShizuku = { shizuku.recheck() },
-                    onGrant = { permissions.launch(REQUIRED + OPTIONAL) },
-                    onConnect = { SenderService.start(this, it) },
-                    onPairNewCar = ::startPairNewCar,
-                    onListenOnlyBluetooth = controller::setListenOnlyBluetooth,
-                    onPhoneBluetoothAddress = { raw ->
-                        val ok = controller.setPhoneBluetoothAddress(raw)
-                        Toast.makeText(
-                            this,
-                            if (ok) {
-                                if (raw.isBlank()) "Bluetooth address cleared" else "Bluetooth address saved"
-                            } else {
-                                "Enter a valid MAC like AA:BB:CC:DD:EE:FF"
-                            },
-                            Toast.LENGTH_SHORT
-                        ).show()
-                    },
-                    onStop = { SenderService.stop(this) },
-                    onForget = controller::forgetHeadUnits,
-                    onAppDisplay = { startActivity(Intent(this, AppDisplayActivity::class.java)) },
-                    onCheckUpdates = { updater.checkNow(userInitiated = true) },
-                    onDownloadUpdate = {
-                        if (updateState.downloadedApkPath != null) {
-                            updater.installDownloadedIfReady(this)
-                        } else {
-                            updater.downloadAndInstall(this)
-                        }
-                    },
-                    onCopyLog = ::copyDiagnosticLogs,
-                    onShareLogs = { shareDiagnosticLogs() },
-                    onClearLogs = {
-                        controller.clearLogs()
-                        Toast.makeText(this, "Saved logs cleared", Toast.LENGTH_SHORT).show()
-                    },
-                    autoConnect = autoConnect,
-                    onAutoConnect = controller::setAutoConnect,
-                    saveLogs = saveLogs,
-                    onSaveLogs = diagnostics::setSavingEnabled,
-                    onReportProblem = ::reportProblem
-                )
+                val guideSeen by controller.guideSeen.collectAsStateWithLifecycle()
+                val screens = rememberSaveableStateHolder() // keeps the tab and what was typed while the guide is open
+                AnimatedContent(
+                    guideSeen, label = "guide",
+                    transitionSpec = {
+                        if (targetState) OneUiNavTransitions.popEnter(this) togetherWith OneUiNavTransitions.popExit(this)
+                        else OneUiNavTransitions.enter(this) togetherWith OneUiNavTransitions.exit(this)
+                    }
+                ) { seen ->
+                    if (!seen) {
+                        GuideScreen(
+                            shizukuState = shizukuState,
+                            nearbyAllowed = paired != null,
+                            onRequestShizuku = { shizuku.requestPermission() },
+                            onOpenShizukuApp = ::openShizukuApp,
+                            onGrant = { permissions.launch(REQUIRED + OPTIONAL) },
+                            onBluetoothSettings = { startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) },
+                            onClose = { controller.setGuideSeen(true) }
+                        )
+                    } else screens.SaveableStateProvider("main") {
+                            SenderScreen(
+                                stage = stage,
+                                target = target,
+                                showing = showing,
+                                lastVehicle = lastVehicle,
+                                log = controller.log,
+                                lastCrashSummary = lastCrashSummary,
+                                paired = paired,
+                                receivers = receivers,
+                                listenOnlyBluetooth = listenOnlyBluetooth,
+                                phoneBluetoothAddress = phoneBluetoothAddress,
+                                updateState = updateState,
+                                shizukuState = shizukuState,
+                                onRequestShizuku = { shizuku.requestPermission() },
+                                onOpenShizukuApp = ::openShizukuApp,
+                                onRecheckShizuku = { shizuku.recheck() },
+                                onGrant = { permissions.launch(REQUIRED + OPTIONAL) },
+                                onConnect = { SenderService.start(this@MainActivity, it) },
+                                onPairNewCar = ::startPairNewCar,
+                                onListenOnlyBluetooth = controller::setListenOnlyBluetooth,
+                                onPhoneBluetoothAddress = { raw ->
+                                    val ok = controller.setPhoneBluetoothAddress(raw)
+                                    Toast.makeText(
+                                        this@MainActivity,
+                                        if (ok) {
+                                            if (raw.isBlank()) "Bluetooth address cleared" else "Bluetooth address saved"
+                                        } else {
+                                            "Enter a valid MAC like AA:BB:CC:DD:EE:FF"
+                                        },
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                },
+                                onStop = { SenderService.stop(this@MainActivity) },
+                                onForget = controller::forgetHeadUnits,
+                                onAppDisplay = { startActivity(Intent(this@MainActivity, AppDisplayActivity::class.java)) },
+                                onCheckUpdates = { updater.checkNow(userInitiated = true) },
+                                onDownloadUpdate = {
+                                    if (updateState.downloadedApkPath != null) {
+                                        updater.installDownloadedIfReady(this@MainActivity)
+                                    } else {
+                                        updater.downloadAndInstall(this@MainActivity)
+                                    }
+                                },
+                                onCopyLog = ::copyDiagnosticLogs,
+                                onShareLogs = { shareDiagnosticLogs() },
+                                onClearLogs = {
+                                    controller.clearLogs()
+                                    Toast.makeText(this@MainActivity, "Saved logs cleared", Toast.LENGTH_SHORT).show()
+                                },
+                                autoConnect = autoConnect,
+                                onAutoConnect = controller::setAutoConnect,
+                                saveLogs = saveLogs,
+                                onSaveLogs = diagnostics::setSavingEnabled,
+                                onReportProblem = ::reportProblem,
+                                onShowGuide = { controller.setGuideSeen(false) }
+                            )
+                    }
+                }
             }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        updater.checkOnOpen()
     }
 
     private fun openShizukuApp() {

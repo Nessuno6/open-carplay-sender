@@ -133,7 +133,8 @@ fun SenderScreen(
     onAutoConnect: (Boolean) -> Unit,
     saveLogs: Boolean,
     onSaveLogs: (Boolean) -> Unit,
-    onReportProblem: () -> Unit
+    onReportProblem: () -> Unit,
+    onShowGuide: () -> Unit
 ) {
     var address by rememberSaveable { mutableStateOf("") }
     var btMacDraft by rememberSaveable(phoneBluetoothAddress) { mutableStateOf(phoneBluetoothAddress.orEmpty()) }
@@ -310,6 +311,10 @@ fun SenderScreen(
     }
 
     fun LazyListScope.settingsTabContent(includeLog: Boolean) {
+        item(key = "settings-guide") {
+            SectionLabel("Help")
+            CardGroup { ListRow("How to use", summary = "Connect your car for the first time", showDivider = false, onClick = onShowGuide) }
+        }
         item(key = "settings-shizuku") {
             SectionLabel("Shizuku")
             ShizukuSettingsCard(shizukuState, onRequestShizuku, onOpenShizukuApp, onRecheckShizuku)
@@ -874,7 +879,7 @@ private fun UpdateCard(
             val newLabel = if (avail.isBeta) "v${avail.versionName} (Beta)" else "v${avail.versionName}"
             ListRow(
                 title = "Update available: $newLabel",
-                summary = "Installed: $versionBadge · Checks automatically every 24h",
+                summary = "Installed: $versionBadge · Checks each time you open the app",
                 showDivider = avail.notes.isNotBlank()
             )
             if (avail.notes.isNotBlank()) {
@@ -911,9 +916,9 @@ private fun UpdateCard(
                 ?: state.statusMessage
                 ?: if (state.lastCheckedMs > 0L) {
                     val fmt = SimpleDateFormat("dd MMM, HH:mm", LocalConfiguration.current.locales[0]).format(Date(state.lastCheckedMs))
-                    "Checked $fmt · Auto-checks every 24h"
+                    "Checked $fmt · Checks each time you open the app"
                 } else {
-                    "Auto-checks GitHub releases every 24h"
+                    "Checks each time you open the app"
                 }
             ListRow(
                 title = if (state.checking) "Checking for updates…" else "Check for updates",
