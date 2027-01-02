@@ -134,7 +134,8 @@ fun SenderScreen(
     saveLogs: Boolean,
     onSaveLogs: (Boolean) -> Unit,
     onReportProblem: () -> Unit,
-    onShowGuide: () -> Unit
+    onShowGuide: () -> Unit,
+    onTestCall: suspend () -> Int?
 ) {
     var address by rememberSaveable { mutableStateOf("") }
     var btMacDraft by rememberSaveable(phoneBluetoothAddress) { mutableStateOf(phoneBluetoothAddress.orEmpty()) }
@@ -474,6 +475,10 @@ fun SenderScreen(
                     onClick = onClearLogs
                 )
             }
+        }
+        item(key = "settings-call-test") {
+            SectionLabel("Normal calls over CarPlay")
+            CallTestCard(onTestCall)
         }
         if (includeLog) {
             item(key = "settings-log-label") { SectionLabel("Protocol log") }

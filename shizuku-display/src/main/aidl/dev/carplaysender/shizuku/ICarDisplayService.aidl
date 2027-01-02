@@ -139,4 +139,17 @@ interface ICarDisplayService {
 
     /** Whether text fields on the display open the keyboard on the phone instead of there. */
     void setKeyboardOnPhone(int displayId, boolean onPhone) = 30;
+
+    /**
+     * Tries during a call whether the other person can be heard, and sends them beeps in three ways. Takes about
+     * 15 seconds. Returns CALL_TEST_NO_CALL, CALL_TEST_BUSY, or which of the others are true, added up.
+     */
+    int testCall() = 31;
+
+    const int CALL_TEST_NO_CALL = -1;
+    const int CALL_TEST_BUSY = -2;
+    const int CALL_TEST_HEARD = 1;
+    const int CALL_TEST_ONE_BEEP = 2;
+    const int CALL_TEST_TWO_BEEPS = 4;
+    const int CALL_TEST_THREE_BEEPS = 8;
 }

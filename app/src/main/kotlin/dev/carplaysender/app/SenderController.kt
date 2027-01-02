@@ -184,6 +184,18 @@ class SenderController(
         return true
     }
 
+    /** Which ways into a phone call work on this phone, see `testCall` of the service. Null without Shizuku. */
+    suspend fun testCall(): Int? = withContext(Dispatchers.IO) {
+        // Not cancellable, because an open that is cut off here would never be closed.
+        withContext(NonCancellable + Dispatchers.Main) { shizuku.open() }
+        try {
+            val ready = withTimeoutOrNull(5_000L) { shizuku.state.first { it is ShizukuState.Ready } as ShizukuState.Ready }
+            ready?.let { runCatching { it.service.testCall() }.getOrNull() }
+        } finally {
+            withContext(NonCancellable + Dispatchers.Main) { shizuku.close() }
+        }
+    }
+
     /**
      * Resolves the phone's real hardware Bluetooth MAC for `_carplay-ctrl._tcp` TXT `id=`,
      * trying saved Settings value -> Settings.Secure -> Shizuku shell -> fallback `store.deviceId`.

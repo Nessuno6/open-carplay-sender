@@ -179,7 +179,8 @@ class PhoneActivity : ComponentActivity() {
                                 saveLogs = saveLogs,
                                 onSaveLogs = diagnostics::setSavingEnabled,
                                 onReportProblem = ::reportProblem,
-                                onShowGuide = { controller.setGuideSeen(false) }
+                                onShowGuide = { controller.setGuideSeen(false) },
+                                onTestCall = controller::testCall
                             )
                     }
                 }

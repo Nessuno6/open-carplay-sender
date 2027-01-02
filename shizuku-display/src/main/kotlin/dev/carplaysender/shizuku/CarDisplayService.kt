@@ -54,6 +54,7 @@ class CarDisplayService(private val base: Context) : ICarDisplayService.Stub() {
     private val audioManager = shell.getSystemService(AudioManager::class.java)
     private val audioBridge = CarAudioBridge(shell)
     private val playerWatch = PlayerWatch(shell)
+    private val callTest = CallTest(shell)
     private val injectInputEvent = InputManager::class.java.getMethod("injectInputEvent", InputEvent::class.java, Int::class.java)
     private val setDisplayId = InputEvent::class.java.getMethod("setDisplayId", Int::class.java)
     // Calls arrive on several threads. Those that change the display or its windows take turns, so that none works on
@@ -619,6 +620,15 @@ class CarDisplayService(private val base: Context) : ICarDisplayService.Stub() {
 
     override fun closeMicInjection() =
         reporting("closeMicInjection") { audioBridge.closeMicInjection() }
+
+    override fun testCall(): Int = reporting("testCall") {
+        val token = Binder.clearCallingIdentity()
+        try {
+            callTest.run()
+        } finally {
+            Binder.restoreCallingIdentity(token)
+        }
+    }
 
     override fun setLogSink(sink: ICarLogSink?) = ServiceLog.attach(sink)
 
