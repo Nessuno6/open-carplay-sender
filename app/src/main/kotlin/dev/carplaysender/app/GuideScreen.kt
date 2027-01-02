@@ -70,7 +70,7 @@ fun GuideScreen(
         CardGroup {
             GuideStep(
                 1, "Start Shizuku",
-                "This free app lets CarPlay Sender show your apps on the car's screen. Install it, start it, then allow CarPlay Sender.",
+                "This free app lets DriveBeam show your apps on the car's screen. Install it, start it, then allow DriveBeam.",
                 done = shizukuState is ShizukuState.Ready,
                 button = when (shizukuState) {
                     ShizukuState.NotInstalled -> "Get Shizuku"

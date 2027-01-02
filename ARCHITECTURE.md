@@ -7,7 +7,7 @@ This file covers how the app is built. What it says to the car, message by messa
 ## Modules
 
 ```
-open-carplay-sender/
+drivebeam/
 ├── core-protocol/       Pure JVM. Wire formats, crypto, pairing, iAP2, RTSP session, video stream, HID
 ├── android-transport/   Bluetooth RFCOMM, Wi-Fi Direct / access point, discovery, H.264 and audio codecs, key storage
 ├── display-common/      Head-unit HID input -> Android MotionEvent / KeyEvent, shared by all display sources

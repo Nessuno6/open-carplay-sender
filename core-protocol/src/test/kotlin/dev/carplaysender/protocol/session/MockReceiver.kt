@@ -249,6 +249,7 @@ class MockReceiver(private val setupCode: String = "3939") : AutoCloseable {
             val timingPort = body.int("timingPort")!!.toInt()
             background { timing(socket.inetAddress, timingPort) }
             val events = ServerSocket(0, 1, InetAddress.getLoopbackAddress()).also(closeables::add)
+            eventSocket = null // that of an earlier connection; awaitEventChannel waits for the new one
             background { event(events.accept()) }
             return PDict(mapOf("eventPort" to PInt(events.localPort.toLong()), "timingPort" to PInt(1)))
         }

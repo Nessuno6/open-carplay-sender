@@ -16,18 +16,61 @@
     <application
         android:name=".SenderApp"
         android:allowBackup="false"
-        android:icon="@mipmap/ic_launcher"
+        android:icon="@mipmap/ic_launcher_oneui_light"
         android:label="@string/app_name"
         android:theme="@style/Theme.Sender">
         <activity
+            android:name=".PhoneActivity"
+            android:exported="false"
+            android:launchMode="singleTask" />
+        <!--
+            One for each app icon; AppIcons turns one on. The first has the name that the activity had before,
+            so that icons on home screens survive the update.
+        -->
+        <activity-alias
             android:name=".MainActivity"
+            android:enabled="true"
             android:exported="true"
-            android:launchMode="singleTask">
+            android:icon="@mipmap/ic_launcher_oneui_light"
+            android:targetActivity=".PhoneActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-        </activity>
+        </activity-alias>
+        <activity-alias
+            android:name=".IconOneUiDark"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_oneui_dark"
+            android:targetActivity=".PhoneActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".IconExpressiveLight"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_expressive_light"
+            android:targetActivity=".PhoneActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".IconExpressiveDark"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_expressive_dark"
+            android:targetActivity=".PhoneActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
         <activity
             android:name=".preview.AppDisplayActivity"
             android:exported="false"

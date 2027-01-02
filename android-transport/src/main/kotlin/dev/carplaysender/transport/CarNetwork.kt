@@ -575,6 +575,7 @@ class CarNetwork(private val context: Context, private val log: ProtocolLog) : N
         val available = CompletableDeferred<Network>()
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) { available.complete(network) }
+            override fun onLost(network: Network) = log.info("WIFI", "The phone lost the car's Wi-Fi")
             override fun onUnavailable() { available.completeExceptionally(IOException("Joining the head unit's Wi-Fi was declined or failed")) }
         }
         networkCallback = callback
@@ -623,7 +624,7 @@ class CarNetwork(private val context: Context, private val log: ProtocolLog) : N
     private fun blockedReason(): String {
         val vpn = connectivity.getNetworkCapabilities(connectivity.activeNetwork)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
         log.info("WIFI", "Android blocked the connection to the car's Wi-Fi (EPERM), VPN active: $vpn")
-        return if (vpn) "Your VPN blocks the connection to the car. Turn it off, or exclude CarPlay Sender in the VPN app."
+        return if (vpn) "Your VPN blocks the connection to the car. Turn it off, or exclude DriveBeam in the VPN app."
         else "Android blocked the connection to the car's Wi-Fi. If you use a VPN or a firewall app, turn it off and try again."
     }
 

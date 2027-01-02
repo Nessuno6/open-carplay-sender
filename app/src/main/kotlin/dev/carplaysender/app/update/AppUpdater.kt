@@ -24,7 +24,7 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import dev.carplaysender.app.BuildConfig
-import dev.carplaysender.app.MainActivity
+import dev.carplaysender.app.PhoneActivity
 import dev.carplaysender.app.R
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -208,7 +208,7 @@ class AppUpdater(private val appContext: Context) {
                 val updatesDir = File(appContext.cacheDir, "updates").apply { mkdirs() }
                 // Clean old cached APKs so cache doesn't grow.
                 updatesDir.listFiles()?.forEach { it.delete() }
-                val fileName = (release.apkName ?: "open-carplay-sender-${release.versionName}.apk")
+                val fileName = (release.apkName ?: "drivebeam-${release.versionName}.apk")
                     .replace(Regex("[^a-zA-Z0-9._-]"), "_")
                 val targetFile = File(updatesDir, fileName)
 
@@ -248,7 +248,7 @@ class AppUpdater(private val appContext: Context) {
     private fun launchApkInstaller(activity: Activity, apkFile: File) {
         if (!activity.packageManager.canRequestPackageInstalls()) {
             _state.update {
-                it.copy(statusMessage = "Allow installing apps from CarPlay Sender, then tap Install again.")
+                it.copy(statusMessage = "Allow installing apps from DriveBeam, then tap Install again.")
             }
             val intent = Intent(
                 Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
@@ -278,7 +278,7 @@ class AppUpdater(private val appContext: Context) {
         val openApp = PendingIntent.getActivity(
             appContext,
             101,
-            Intent(appContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            Intent(appContext, PhoneActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
         val label = if (release.isBeta) "${release.versionName} (Beta)" else release.versionName
@@ -286,7 +286,7 @@ class AppUpdater(private val appContext: Context) {
             ?: "Tap to view release notes and install the update."
         val notification = Notification.Builder(appContext, NOTIFICATION_CHANNEL_ID)
             .setSmallIcon(AppIcon.CAR.id(CarPreferences.get(appContext).settings.value.style, on = true))
-            .setContentTitle("CarPlay Sender update: $label")
+            .setContentTitle("DriveBeam update: $label")
             .setContentText(summary)
             .setContentIntent(openApp)
             .setAutoCancel(true)
@@ -399,7 +399,7 @@ class AppUpdater(private val appContext: Context) {
                 connectTimeout = 10_000
                 readTimeout = 10_000
                 setRequestProperty("Accept", "application/vnd.github+json")
-                setRequestProperty("User-Agent", "OpenCarPlaySender/${BuildConfig.VERSION_NAME}")
+                setRequestProperty("User-Agent", "DriveBeam/${BuildConfig.VERSION_NAME}")
             }
             return try {
                 val code = conn.responseCode
@@ -470,7 +470,7 @@ class AppUpdater(private val appContext: Context) {
                     connectTimeout = 15_000
                     readTimeout = 30_000
                     instanceFollowRedirects = false
-                    setRequestProperty("User-Agent", "OpenCarPlaySender/${BuildConfig.VERSION_NAME}")
+                    setRequestProperty("User-Agent", "DriveBeam/${BuildConfig.VERSION_NAME}")
                 }
                 val code = conn.responseCode
                 if (code in 301..308 && redirects < 5) {

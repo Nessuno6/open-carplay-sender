@@ -50,7 +50,7 @@ import java.io.File
 
 data class PairedDevice(val name: String, val address: String, val isHeadUnit: Boolean)
 
-class MainActivity : ComponentActivity() {
+class PhoneActivity : ComponentActivity() {
     private val diagnostics by lazy { (application as SenderApp).diagnostics }
     private val controller by lazy { (application as SenderApp).controller }
     private val shizuku by lazy { (application as SenderApp).shizuku }
@@ -85,7 +85,7 @@ class MainActivity : ComponentActivity() {
             repeatOnLifecycle(Lifecycle.State.RESUMED) {
                 loadPaired()
                 receivers.clear()
-                NsdReceiverDiscovery(this@MainActivity).discover(listOf("_airplay._tcp", "_carplay-ctrl._tcp")).collect { found ->
+                NsdReceiverDiscovery(this@PhoneActivity).discover(listOf("_airplay._tcp", "_carplay-ctrl._tcp")).collect { found ->
                     receivers.removeAll { it.name == found.name }
                     receivers += found
                 }
@@ -142,13 +142,13 @@ class MainActivity : ComponentActivity() {
                                 onOpenShizukuApp = ::openShizukuApp,
                                 onRecheckShizuku = { shizuku.recheck() },
                                 onGrant = { permissions.launch(REQUIRED + OPTIONAL) },
-                                onConnect = { SenderService.start(this@MainActivity, it) },
+                                onConnect = { SenderService.start(this@PhoneActivity, it) },
                                 onPairNewCar = ::startPairNewCar,
                                 onListenOnlyBluetooth = controller::setListenOnlyBluetooth,
                                 onPhoneBluetoothAddress = { raw ->
                                     val ok = controller.setPhoneBluetoothAddress(raw)
                                     Toast.makeText(
-                                        this@MainActivity,
+                                        this@PhoneActivity,
                                         if (ok) {
                                             if (raw.isBlank()) "Bluetooth address cleared" else "Bluetooth address saved"
                                         } else {
@@ -157,22 +157,22 @@ class MainActivity : ComponentActivity() {
                                         Toast.LENGTH_SHORT
                                     ).show()
                                 },
-                                onStop = { SenderService.stop(this@MainActivity) },
+                                onStop = { SenderService.stop(this@PhoneActivity) },
                                 onForget = controller::forgetHeadUnits,
-                                onAppDisplay = { startActivity(Intent(this@MainActivity, AppDisplayActivity::class.java)) },
+                                onAppDisplay = { startActivity(Intent(this@PhoneActivity, AppDisplayActivity::class.java)) },
                                 onCheckUpdates = { updater.checkNow(userInitiated = true) },
                                 onDownloadUpdate = {
                                     if (updateState.downloadedApkPath != null) {
-                                        updater.installDownloadedIfReady(this@MainActivity)
+                                        updater.installDownloadedIfReady(this@PhoneActivity)
                                     } else {
-                                        updater.downloadAndInstall(this@MainActivity)
+                                        updater.downloadAndInstall(this@PhoneActivity)
                                     }
                                 },
                                 onCopyLog = ::copyDiagnosticLogs,
                                 onShareLogs = { shareDiagnosticLogs() },
                                 onClearLogs = {
                                     controller.clearLogs()
-                                    Toast.makeText(this@MainActivity, "Saved logs cleared", Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(this@PhoneActivity, "Saved logs cleared", Toast.LENGTH_SHORT).show()
                                 },
                                 autoConnect = autoConnect,
                                 onAutoConnect = controller::setAutoConnect,
@@ -190,6 +190,11 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         updater.checkOnOpen()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations) AppIcons.apply(this)
     }
 
     private fun openShizukuApp() {
@@ -210,15 +215,15 @@ class MainActivity : ComponentActivity() {
         val details = reportDetails()
         val text = withContext(Dispatchers.IO) { diagnostics.buildFullReportText(controller.log.value.entries, details, names) }
         getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("CarPlay diagnostic logs", text))
-        Toast.makeText(this@MainActivity, "Logs copied to clipboard", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this@PhoneActivity, "Logs copied to clipboard", Toast.LENGTH_SHORT).show()
     }
 
     private fun shareDiagnosticLogs() = withLogs("share logs") {
         val file = exportLogs()
-        val uri = FileProvider.getUriForFile(this@MainActivity, "${BuildConfig.APPLICATION_ID}.fileprovider", file)
+        val uri = FileProvider.getUriForFile(this@PhoneActivity, "${BuildConfig.APPLICATION_ID}.fileprovider", file)
         val shareIntent = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
-            putExtra(Intent.EXTRA_SUBJECT, "CarPlay Sender logs (${BuildConfig.VERSION_NAME})")
+            putExtra(Intent.EXTRA_SUBJECT, "DriveBeam logs (${BuildConfig.VERSION_NAME})")
             putExtra(Intent.EXTRA_STREAM, uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
@@ -228,8 +233,8 @@ class MainActivity : ComponentActivity() {
     /** Saves the log where a browser can pick it, then opens a prefilled GitHub issue. */
     private fun reportProblem() = withLogs("open the report") {
         val file = exportLogs()
-        withContext(Dispatchers.IO) { ProblemReport.saveToDownloads(this@MainActivity, file) }
-        Toast.makeText(this@MainActivity, "Attach ${file.name} from Downloads", Toast.LENGTH_LONG).show()
+        withContext(Dispatchers.IO) { ProblemReport.saveToDownloads(this@PhoneActivity, file) }
+        Toast.makeText(this@PhoneActivity, "Attach ${file.name} from Downloads", Toast.LENGTH_LONG).show()
         startActivity(Intent(Intent.ACTION_VIEW, ProblemReport.issueUrl()))
     }
 
@@ -246,7 +251,7 @@ class MainActivity : ComponentActivity() {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Toast.makeText(this@MainActivity, "Could not $what: ${e.message}", Toast.LENGTH_LONG).show()
+                Toast.makeText(this@PhoneActivity, "Could not $what: ${e.message}", Toast.LENGTH_LONG).show()
             }
         }
     }

@@ -152,7 +152,7 @@ class DiagnosticLogStore(context: Context) {
             }
         }
         return buildString {
-            appendLine("Open CarPlay Sender Diagnostic Log")
+            appendLine("DriveBeam Diagnostic Log")
             appendLine("Version: v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
             appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
             appendLine("Exported: ${fullTimestamp()}")
@@ -171,21 +171,23 @@ class DiagnosticLogStore(context: Context) {
     ): File {
         val text = buildFullReportText(liveEntries, details, knownNames)
         val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
-        val out = File(logsDir, "carplay-sender-logs-$stamp.txt")
+        val out = File(logsDir, "$EXPORT_PREFIX$stamp.txt")
         // Clean up older export files so only the latest export stays around.
-        logsDir.listFiles { f -> f.name.startsWith("carplay-sender-logs-") && f.name.endsWith(".txt") }
+        logsDir.listFiles { f -> isExport(f) && f.name.endsWith(".txt") }
             ?.forEach { runCatching { it.delete() } }
         logsDir.mkdirs()
         out.writeText(text)
         return out
     }
 
+    private fun isExport(file: File) = file.name.startsWith(EXPORT_PREFIX) || file.name.startsWith(OLD_EXPORT_PREFIX)
+
     /** Clears persisted session and crash logs. */
     fun clear() {
         synchronized(lock) {
             runCatching { sessionFile.delete() }
             runCatching { crashFile.delete() }
-            logsDir.listFiles { f -> f.name.startsWith("carplay-sender-logs-") }
+            logsDir.listFiles(::isExport)
                 ?.forEach { runCatching { it.delete() } }
         }
         _lastCrashSummary.value = null
@@ -235,6 +237,8 @@ class DiagnosticLogStore(context: Context) {
         SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS Z", Locale.US).format(Date(ms))
 
     private companion object {
+        const val EXPORT_PREFIX = "drivebeam-logs-"
+        const val OLD_EXPORT_PREFIX = "carplay-sender-logs-"
         const val KEY_SAVE_LOGS = "save_logs"
         const val FLUSH_TIMEOUT_MS = 2_000L
         const val MAX_SESSION_BYTES = 256 * 1024L

@@ -141,10 +141,10 @@ private fun AppDisplayScreen(model: AppDisplayViewModel, onBack: () -> Unit) {
 @Composable
 private fun ShizukuSetup(state: ShizukuState, onAllow: () -> Unit, onOpenShizuku: () -> Unit) {
     val (title, summary) = when (state) {
-        ShizukuState.NotInstalled -> "Shizuku is required" to "Install and start the Shizuku app so CarPlay Sender can run your apps on the car screen."
+        ShizukuState.NotInstalled -> "Shizuku is required" to "Install and start the Shizuku app so DriveBeam can run your apps on the car screen."
         ShizukuState.NotRunning -> "Shizuku isn't running" to "Open the Shizuku app and start it, then come back here."
         ShizukuState.NeedsPermission -> "Allow access to Shizuku" to "It lets this app open other apps on a separate screen and pass on the car's touches."
-        ShizukuState.Denied -> "Shizuku access was denied" to "Allow CarPlay Sender in the Shizuku app under Authorized applications."
+        ShizukuState.Denied -> "Shizuku access was denied" to "Allow DriveBeam in the Shizuku app under Authorized applications."
         else -> "Connecting to Shizuku" to "This takes a moment."
     }
     val actionLabel = when (state) {

@@ -14,7 +14,7 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "open-carplay-sender"
+rootProject.name = "drivebeam"
 
 include(":core-protocol")
 include(":android-transport")

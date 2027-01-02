@@ -1,8 +1,8 @@
-# Open CarPlay Sender (Beta)
+# DriveBeam (Beta)
 
-**Use wireless CarPlay with an Android phone, no iPhone needed.** Open CarPlay Sender connects a Samsung Galaxy or other Android phone to a car screen or receiver that supports wireless CarPlay, and shows your Android apps on it.
+**Connects Android phones to wireless CarPlay screens, no iPhone needed.** DriveBeam connects a Samsung Galaxy or other Android phone to a car screen or receiver that supports wireless CarPlay, and shows your Android apps on it.
 
-It is an open-source Android-to-CarPlay sender with a car launcher in Samsung One UI or Material 3 Expressive style, live embedded map home screen, resizable & swappable split screen, full car audio (media, navigation prompts, and the Gemini or Bixby voice assistant with car microphone routing), and in-app beta auto-updates.
+It was called Open CarPlay Sender until `0.3.0-beta.13`. It is an open-source app with a car launcher in Samsung One UI or Material 3 Expressive style, live embedded map home screen, resizable & swappable split screen, full car audio (media, navigation prompts, and the Gemini or Bixby voice assistant with car microphone routing), and in-app beta auto-updates.
 
 > **Status:** this is a **public preview**: `0.3.0-beta.1` was the first version meant for others to try, and everything before it an early test build. It is still a **beta**, so expect rough edges. Tested against wireless CarPlay receivers (including DiPlay on Galaxy Tab S12 Ultra) with BMW/Mini NBT Evo wireless pairing and control-link support.
 
@@ -25,6 +25,7 @@ Taken on a tablet with a CarPlay receiver app. The contacts are made up.
 - **Back to your car**: A button with your car's own logo leaves CarPlay for the car's screen.
 - **Split screen + One UI tap-to-swap handle**: Drag the divider to resize or close a pane, or tap the divider to open a floating swap pill (`⇄`) overlaying both live apps.
 - **Two styles**: One UI or Material 3 Expressive, for the phone app and the car screen alike, each with its own icons, shapes and motion. Switch any time in the settings.
+- **Four app icons**: One UI or Material, light or dark. Choose one under **Settings → Appearance**.
 - **Gemini or Bixby**: Pick who answers on the car screen and to the car's voice button. Each shows its own light while it listens; Bixby's answers are spoken in the car and written on the phone.
 - **Full car audio**: Routes media (AAC-LC @ 48 kHz), prompts/navigation (Opus @ 48 kHz), and assistant speech + car microphone (Opus @ 48 kHz) over CarPlay audio streams.
 - **Connects by itself**: Starts CarPlay when a car you have used before connects over Bluetooth, without opening the app.
@@ -35,7 +36,7 @@ Taken on a tablet with a CarPlay receiver app. The contacts are made up.
 
 ## Download
 
-Get the latest APK from [Releases](https://github.com/Nessuno6/open-carplay-sender/releases). After that, the app updates itself.
+Get the latest APK from [Releases](https://github.com/Nessuno6/drivebeam/releases). After that, the app updates itself.
 
 The first time, the app shows how to set it up. The most important step: **pair and connect the phone and the car over normal Bluetooth first**, as for calls and music, then tap the car's name under **Cars**. You can read it again under **Settings → How to use**.
 
@@ -100,6 +101,14 @@ Music and navigation prompts do, with Shizuku running. Gemini with the car's mic
 - CarPlay over USB
 - CarPlay Ultra. It needs a car made for it, and hardly any exist yet.
 
+## What this project will not do
+
+These are limits we chose, not missing features. Please do not ask for them or send changes that add them.
+
+- **No Apple code or secrets**: no keys, certificates, firmware or other files of Apple's, and nothing from documents that Apple shares only with members of its accessory program (MFi). What the app knows about the protocol comes from open-source projects, published descriptions and how receivers behave.
+- **No way around copy protection**: some apps, such as video services, block their picture from being shown on other screens (`FLAG_SECURE`, DRM). The app respects that, and those apps stay black or refuse to play.
+- **No claim to be official**: the project is not made, approved or certified by Apple, Samsung, Google or a car maker, and will not tell its users that it is.
+
 ## Reporting a problem
 
 In the app, open **Settings → Diagnostics → Report a problem**. It saves a log file to Downloads and opens a GitHub issue with your app and phone details filled in; attach the file there. Without a GitHub account, use **Share logs** instead.
@@ -121,6 +130,6 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for how the app is built, and [docs/PROTO
 
 ## License
 
-[MIT](LICENSE). Some icons come from [oneui-icons](https://github.com/thatjoshguy67/oneui-icons), also MIT, and some from [Material Symbols](https://github.com/google/material-design-icons), Apache 2.0. The key sounds in `app/src/main/res/raw` are those of the [Android Open Source Project](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/data/sounds/effects/ogg/), Apache 2.0.
+[MIT](LICENSE). Some icons come from [oneui-icons](https://github.com/thatjoshguy67/oneui-icons), also MIT, and some from [Material Symbols](https://github.com/google/material-design-icons), Apache 2.0. The key sounds in `app/src/main/res/raw` are those of the [Android Open Source Project](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/data/sounds/effects/ogg/), Apache 2.0. [Third-party notices](licenses/THIRD_PARTY_NOTICES.md) lists everything, with the full licence texts.
 
 This project is not affiliated with or endorsed by Apple, Samsung, Google or BMW. CarPlay and iPhone are trademarks of Apple Inc.

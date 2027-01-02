@@ -124,6 +124,8 @@ class CarPlaySession(
     private val onStage: (SessionStage) -> Unit
 ) {
     private val random = SecureRandom()
+    /** When the keep-alive request was sent that the car has not answered yet; 0 if it answered them all. */
+    @Volatile private var feedbackSentAt = 0L
 
     /**
      * Returns normally when the head unit ends the session; throws on failure.
@@ -524,7 +526,10 @@ class CarPlaySession(
                             }
                         }
 
-                        log.info("SESSION", "Ended by the head unit (${ended.await()})")
+                        val reason = ended.await()
+                        // Tells a car that hung up from one that had gone silent, as when the Wi-Fi is gone.
+                        val silent = feedbackSentAt.takeIf { it != 0L }?.let { "; no answer for ${(System.nanoTime() - it) / 1_000_000} ms" }.orEmpty()
+                        log.info("SESSION", "Ended by the head unit ($reason$silent)")
                     } finally {
                         log.info("VIDEO", "Stream totals: ${video.sentFrames} frames (${video.sentBytes / 1024} KB), heartbeats=${video.sentHeartbeats}, dropped=${video.droppedFrames}")
                         audioControl.closeAll()
@@ -588,7 +593,9 @@ class CarPlaySession(
             video.submitHeartbeat(keepAliveBody)
             // Cancelling a request part-way would close the connection TEARDOWN still needs. The long
             // timeout rides out Wi-Fi stalls: receivers themselves wait about 20 s before giving up.
+            feedbackSentAt = System.nanoTime()
             withContext(NonCancellable) { rtsp.request("POST", "/feedback", quiet = true, timeoutMs = FEEDBACK_TIMEOUT_MS) }
+            feedbackSentAt = 0L
         }
     }
 

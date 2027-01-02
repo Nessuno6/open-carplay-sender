@@ -1,6 +1,6 @@
 # Wireless CarPlay protocol, as this app implements it
 
-This describes the phone's side of wireless CarPlay: what Open CarPlay Sender sends, what it expects back, and why. It is written from the code in this repository, so it covers what the app does, not everything CarPlay can do.
+This describes the phone's side of wireless CarPlay: what DriveBeam sends, what it expects back, and why. It is written from the code in this repository, so it covers what the app does, not everything CarPlay can do.
 
 It is **not** an official specification. Apple shares its CarPlay and accessory specifications only with MFi licensees. This description was pieced together from open-source receivers, the published HomeKit pairing protocol and how receivers behave, so details can be wrong or differ between cars.
 
@@ -199,7 +199,7 @@ It is sent twice: before pairing, when the answer cannot be trusted and serves o
 
 Some receivers answer the first `/info` with 455 (seen with AirPlay 320.17.6 and 450.14.1). On 401, 403, 455 or 470 the app pairs without it and stores the pairing under the car's Bluetooth address, or its network address without Bluetooth. If pairing gets 455 too, it tries again for up to 25 seconds. Status: pairing first is confirmed with an Ottocast CPA-300 adapter (AirPlay 320.17.6), which paired and encrypted without `/info`.
 
-That adapter answers 455 to the encrypted `/info` too. The app then goes on to the session SETUP and asks again afterwards, as it does for a Mini. That it answers by then is **Assumed**.
+That adapter answers 455 to the encrypted `/info` too. The app then goes on to the session SETUP and asks again afterwards, as it does for a Mini. It then answers in full, and the picture is shown: **confirmed** with that adapter. About 11 to 12 seconds after `RECORD` it goes silent and its Wi-Fi is gone; the cause is not known yet.
 
 Some cars leave out `displays` (**Car-specific**). The app then asks again with a `qualifier` list naming the keys it wants, then with the headers of an older AirPlay client, and again after the session SETUP. If the display is still missing it assumes 800×480 at 60 fps.
 

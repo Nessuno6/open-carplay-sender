@@ -41,7 +41,7 @@ body:
     id: log
     attributes:
       label: Log file
-      description: Attach `carplay-sender-logs-….txt` from your Downloads folder. Please attach the file; the text is usually too long to paste.
+      description: Attach `drivebeam-logs-….txt` from your Downloads folder. Please attach the file; the text is usually too long to paste.
     validations:
       required: false
   - type: input

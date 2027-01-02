@@ -389,6 +389,8 @@ fun SenderScreen(
             SectionLabel("Appearance")
             AppearanceCard()
             Spacer(Modifier.height(12.dp))
+            AppIconCard()
+            Spacer(Modifier.height(12.dp))
             WeatherSetting()
         }
         if (assistants.isNotEmpty()) item(key = "settings-assistant") {
@@ -637,7 +639,7 @@ private fun OneUiNavigationSideRail(
     ) {
         if (expanded) {
             Text(
-                "CarPlay Sender",
+                "DriveBeam",
                 style = Style.type.toolbarTitle,
                 color = c.onSurface,
                 maxLines = 1,
@@ -758,7 +760,7 @@ private fun ShizukuBannerCard(
     val (title, summary, buttonLabel, onAction) = when (state) {
         ShizukuState.NotInstalled -> Quad(
             "Shizuku is required",
-            "Install and start Shizuku so CarPlay Sender can run your apps on the car screen.",
+            "Install and start Shizuku so DriveBeam can run your apps on the car screen.",
             "Get Shizuku",
             onOpenShizukuApp
         )
@@ -776,7 +778,7 @@ private fun ShizukuBannerCard(
         )
         ShizukuState.Denied -> Quad(
             "Shizuku access denied",
-            "Enable CarPlay Sender in the Shizuku app under Authorized applications.",
+            "Enable DriveBeam in the Shizuku app under Authorized applications.",
             "Open Shizuku",
             onOpenShizukuApp
         )
@@ -827,12 +829,12 @@ private fun ShizukuSettingsCard(
         )
         ShizukuState.NeedsPermission -> Triple(
             "Permission required",
-            "Tap to allow CarPlay Sender to use Shizuku",
+            "Tap to allow DriveBeam to use Shizuku",
             onRequestShizuku
         )
         ShizukuState.Denied -> Triple(
             "Denied",
-            "Tap to open Shizuku and enable CarPlay Sender",
+            "Tap to open Shizuku and enable DriveBeam",
             onOpenShizukuApp
         )
         ShizukuState.NotRunning -> Triple(
