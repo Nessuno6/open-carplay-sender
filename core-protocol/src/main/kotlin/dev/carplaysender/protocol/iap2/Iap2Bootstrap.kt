@@ -81,8 +81,7 @@ class Iap2Bootstrap(
     /**
      * Completes iAP2 link setup, identification, authentication, Wi-Fi config (`0x5702`/`0x5703`),
      * and CarPlay availability (`0x4E0D`, `0x4300`) WITHOUT blocking on `0x4301` or cancelling any
-     * socket read. Only a car that never sends `0x5703` is waited on for `0x4301`, which then
-     * carries the Wi-Fi details. Call [keepAlive] immediately afterward so the Bluetooth iAP2 link stays alive
+     * socket read. A `0x4301` that arrives instead of `0x5703` is used if it has the Wi-Fi details. Call [keepAlive] immediately afterward so the Bluetooth iAP2 link stays alive
      * while joining Wi-Fi and any `0x4301` is captured in [startSession].
      */
     suspend fun negotiateWifi(): InitialWifiSetup = withTimeoutOrNull(TIMEOUT_MS) {
@@ -123,21 +122,14 @@ class Iap2Bootstrap(
             send(Iap2Constants.MSG_DEVICE_INFO_UPDATE, Iap2Param(0, deviceName.toByteArray(Charsets.UTF_8) + 0))
         }
 
-        // Some cars, such as an XPeng G6, never send 0x5703. They wait for 0x4300 and then give the
-        // Wi-Fi details in 0x4301.
-        if (Iap2Constants.MSG_CARPLAY_START_SESSION in sentByAcc && Iap2Constants.MSG_ACCESSORY_WIFI_CONFIG !in sentByAcc) {
-            log.info("IAP2", "This car gives its Wi-Fi details only when it starts CarPlay (0x4301)")
-            if (Iap2Constants.MSG_WIRELESS_CARPLAY_UPDATE in rxFromDev) {
-                send(Iap2Constants.MSG_WIRELESS_CARPLAY_UPDATE, Iap2Param(0, byteArrayOf(1)))
-            }
-            sendAvailability()
-            val info = onStartSession(await(Iap2Constants.MSG_CARPLAY_START_SESSION))
-            return@withTimeoutOrNull InitialWifiSetup(name, info.mergeWifi(WifiCredentials(ssid = "", passphrase = "")))
-        }
-
         send(Iap2Constants.MSG_REQUEST_ACCESSORY_WIFI_CONFIG)
         send(Iap2Constants.MSG_WIRELESS_CARPLAY_UPDATE, Iap2Param(0, byteArrayOf(1)))
-        val wifiMsg = awaitWifiConfig()
+        // Cars that list 0x4301 but not 0x5703 differ: a BYD Sealion 7 answers 0x5702 all the same, an
+        // XPeng G6 does not and may be waiting for 0x4300. So these get both, and the first answer counts.
+        val startsSession = Iap2Constants.MSG_CARPLAY_START_SESSION in sentByAcc && Iap2Constants.MSG_ACCESSORY_WIFI_CONFIG !in sentByAcc
+        if (startsSession) sendAvailability()
+        val wifiMsg = awaitWifiConfig(repeat = rxFromDev.isEmpty() || Iap2Constants.MSG_REQUEST_ACCESSORY_WIFI_CONFIG in rxFromDev)
+            ?: return@withTimeoutOrNull InitialWifiSetup(name, _startSession.value!!.mergeWifi(WifiCredentials(ssid = "", passphrase = "")))
         val wifi = wifiConfig(wifiMsg)
         val sec = wifiMsg.param(Iap2Constants.WIFI_CONFIG_PARAM_SECURITY_TYPE)?.asUnsigned()
         log.info(
@@ -145,7 +137,7 @@ class Iap2Bootstrap(
             "Wi-Fi config: ssid='${wifi.ssid}' ch=${wifi.channel ?: "?"} bssid=${wifi.bssid ?: "none"} sec=${sec ?: "?"} passLen=${wifi.passphrase.length}"
         )
 
-        if (rxFromDev.isEmpty() || Iap2Constants.MSG_CARPLAY_AVAILABILITY in rxFromDev) {
+        if (!startsSession && (rxFromDev.isEmpty() || Iap2Constants.MSG_CARPLAY_AVAILABILITY in rxFromDev)) {
             sendAvailability()
         }
         InitialWifiSetup(accessoryName = name, wifi = wifi)
@@ -157,19 +149,26 @@ class Iap2Bootstrap(
     }
 
     /**
-     * Waits for `0x5703`. An iPhone announces wireless CarPlay before it asks for the Wi-Fi details,
+     * Waits for `0x5703`, or returns null once a `0x4301` with the Wi-Fi details is in [startSession]. An iPhone announces wireless CarPlay before it asks for the Wi-Fi details,
      * so a car may drop our first `0x5702`, which goes out before `0x4E0D`. Asking again helps then.
+     * @param repeat whether to ask again, which is only for cars that list `0x5702`
      */
-    private suspend fun awaitWifiConfig(): Iap2ControlMessage = coroutineScope {
-        val repeat = launch {
-            while (true) {
+    private suspend fun awaitWifiConfig(repeat: Boolean): Iap2ControlMessage? = coroutineScope {
+        val asking = launch {
+            while (repeat) {
                 delay(wifiRequestRepeatMs)
                 link.awaitRoom()
                 // Cancelling a write would close the link.
                 withContext(NonCancellable) { send(Iap2Constants.MSG_REQUEST_ACCESSORY_WIFI_CONFIG) }
             }
         }
-        await(Iap2Constants.MSG_ACCESSORY_WIFI_CONFIG).also { repeat.cancel() }
+        var answer: Iap2ControlMessage
+        do {
+            answer = await(Iap2Constants.MSG_ACCESSORY_WIFI_CONFIG, Iap2Constants.MSG_CARPLAY_START_SESSION)
+            val done = answer.messageId == Iap2Constants.MSG_ACCESSORY_WIFI_CONFIG || !onStartSession(answer).ssidOverride.isNullOrEmpty()
+        } while (!done)
+        asking.cancel()
+        answer.takeIf { it.messageId == Iap2Constants.MSG_ACCESSORY_WIFI_CONFIG }
     }
 
     suspend fun negotiate(): CarPlayEndpoint {
@@ -262,12 +261,12 @@ class Iap2Bootstrap(
         link.send(Iap2ControlMessage(id, params.toList()))
     }
 
-    /** Waits for [id], skipping subscriptions and other messages this sender does not serve. */
-    private suspend fun await(id: Int): Iap2ControlMessage {
+    /** Waits for one of [ids], skipping subscriptions and other messages this sender does not serve. */
+    private suspend fun await(vararg ids: Int): Iap2ControlMessage {
         while (true) {
             val message = link.receive()
             log.rx("IAP2", "Message 0x%04X".format(message.messageId))
-            if (message.messageId == id) return message
+            if (message.messageId in ids) return message
             songs.onMessage(message) // cars subscribe early
         }
     }

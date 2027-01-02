@@ -130,7 +130,7 @@ The app never sends the two refusals, `0x1D03` and `0xAA04`.
 
 The whole exchange up to step 6 has 30 seconds.
 
-**Cars without `0x5703`.** An XPeng G6 lists `0x4301` among the messages it sends, but not `0x5703`, and does not accept `0x5702`. For such a car, steps 5 and 6 become: `0x4E0D` if the car lists it, `0x4300`, then wait for `0x4301` and take the Wi-Fi details from it. Status: **Unit-tested**.
+**Cars that list `0x4301` but not `0x5703`.** What a car lists is not all it does. A BYD Sealion 7 answers `0x5702` with `0x5703` although it lists neither (seen six times out of six), and never sent `0x4301`. An XPeng G6 with the same kind of list does not answer `0x5702`. Such cars get `0x5702` once, `0x4E0D` and `0x4300` in a row, and whichever of `0x5703` and a `0x4301` with Wi-Fi details comes first is used. That `0x4300` makes an XPeng send `0x4301` is **Assumed**.
 
 **Here the car authenticates itself, not the phone.** That is why no Apple certificate or chip is needed in the phone. The app asks for the certificate because cars expect it, but it does not check it, so this step proves nothing about the car.
 

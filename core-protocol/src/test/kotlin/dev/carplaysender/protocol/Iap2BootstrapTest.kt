@@ -341,9 +341,8 @@ class Iap2BootstrapTest {
     }
 
     @Test
-    fun `a car without 0x5703, such as an XPeng G6, gives its Wi-Fi in 0x4301`() {
+    fun `a car that ignores 0x5702, such as an XPeng G6, may give its Wi-Fi in 0x4301`() {
         var deviceName = ""
-        val seenByCar = mutableListOf<Int>()
         val (initial, start) = withAccessory({
             open(window = 3, maxPacket = 1532)
             identifyAs(
@@ -358,14 +357,44 @@ class Iap2BootstrapTest {
                 listOf(text(0, "XPENG"), text(1, "secret123"), Iap2Param(2, byteArrayOf(36)), text(3, "192.168.5.1"))
             )
             send(0x4301, Iap2Param(1, wireless), Iap2Param(2, byteArrayOf(0, 0, 0x1B, 0x58)))
-            seenByCar += seen
         }, { Iap2Bootstrap(it, deviceName = "My phone") { } }) { it.negotiateWifi() to it.startSession.value }
 
         assertEquals("My phone", deviceName)
         assertEquals("XPENG" to "secret123", initial.wifi.ssid to initial.wifi.passphrase)
         assertEquals(36, initial.wifi.channel)
         assertEquals(listOf("192.168.5.1"), start!!.hosts)
-        assertTrue(seenByCar.none { it == 0x5702 || it == 0x4E0D }, "sent a message this car does not accept")
+    }
+
+    @Test
+    fun `a car that answers 0x5702 without listing it, such as a BYD Sealion 7, is asked too`() {
+        var availability = 0
+        val wifi = withAccessory({
+            open(window = 5, maxPacket = 2048)
+            identifyAs("BYD", sends = listOf(0xAA06, 0x4301), accepts = listOf(0x4300, 0x4E09, 0x4E0A, 0x4E0B, 0x4E0C))
+            expect(0x5702)
+            expect(0x4300)
+            Thread.sleep(250) // longer than the repeat below, which is not for a car that does not list 0x5702
+            send(0x5703, text(1, "BYD"), text(2, "secret123secret"), Iap2Param(3, byteArrayOf(2)), Iap2Param(4, byteArrayOf(40)))
+            Thread.sleep(200)
+            availability = seen.count { it == 0x4300 }
+        }, { Iap2Bootstrap(it, wifiRequestRepeatMs = 100L) { } }) { it.negotiateWifi().wifi }
+        assertEquals("BYD" to "secret123secret", wifi.ssid to wifi.passphrase)
+        assertEquals(40, wifi.channel)
+        assertEquals(1, availability)
+    }
+
+    @Test
+    fun `a 0x4301 without Wi-Fi details does not end the wait for them`() {
+        val (wifi, start) = withAccessory({
+            open(window = 5, maxPacket = 2048)
+            identifyAs("Car", sends = listOf(0xAA06, 0x4301), accepts = listOf(0x4300))
+            expect(0x4300)
+            send(0x4301, Iap2Param(2, byteArrayOf(0, 0, 0x1B, 0x59)))
+            send(0x5703, text(1, "CAR"), text(2, "secret123"))
+            Thread.sleep(200)
+        }) { it.negotiateWifi().wifi to it.startSession.value }
+        assertEquals("CAR", wifi.ssid)
+        assertEquals(7001, start!!.port)
     }
 
     @Test

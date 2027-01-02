@@ -617,8 +617,17 @@ class CarNetwork(private val context: Context, private val log: ProtocolLog) : N
             return BlockingStreamTransport(socket)
         } catch (e: Throwable) {
             socket.close()
+            if (network != null && "EPERM" in e.message.orEmpty()) throw IOException(blockedReason(), e)
             throw e
         }
+    }
+
+    /** Android refuses sockets on a network it gave to this app. A VPN that apps may not bypass is the likely reason. */
+    private fun blockedReason(): String {
+        val vpn = connectivity.getNetworkCapabilities(connectivity.activeNetwork)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+        log.info("WIFI", "Android blocked the connection to the car's Wi-Fi (EPERM), VPN active: $vpn")
+        return if (vpn) "Your VPN blocks the connection to the car. Turn it off, or exclude CarPlay Sender in the VPN app."
+        else "Android blocked the connection to the car's Wi-Fi. If you use a VPN or a firewall app, turn it off and try again."
     }
 
     override suspend fun openUdp(bindPort: Int): DatagramTransport =
