@@ -726,6 +726,34 @@ class CarAudioController(
 
     private fun mobileCallGoesToCar() = PhoneCalls.goesToCar(audioManager.mode, audioManager.communicationDevice?.type, phoneCalls())
 
+    private val tone = Channel<ByteArray>(8, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+
+    /**
+     * While it rings at the other end, Android plays the tone for that itself, like the sound of an internet call. This
+     * takes it away from the phone and hands it on for the car. Ends when it is cancelled, as the other person answers.
+     */
+    private suspend fun readRingingTone(svc: ICarDisplayService, format: AudioFormatSpec) {
+        val pipe = openCaptureSafely(svc, CHANNEL_VOIP_DOWNLINK, format.sampleRate, format.channels) ?: return
+        val buffer = ByteArray(format.samplesPerPacket * format.channels * 2)
+        var heard = false
+        while (tone.tryReceive().isSuccess) Unit // of the call before
+        try {
+            ParcelFileDescriptor.AutoCloseInputStream(pipe).use { input ->
+                while (currentCoroutineContext().isActive && readFully(input, buffer) == buffer.size) {
+                    if (!heard && isAudible(buffer, buffer.size)) {
+                        heard = true
+                        log("The ringing tone goes to the car")
+                    }
+                    tone.trySend(buffer.copyOf())
+                }
+            }
+        } catch (e: IOException) {
+            log("The ringing tone stopped: ${e.message}")
+        } finally {
+            runCatching { svc.closeAudioCapture(CHANNEL_VOIP_DOWNLINK) }
+        }
+    }
+
     /** False if the call could not be brought to the car. */
     private suspend fun runCallSession(svc: ICarDisplayService, mobile: Boolean): Boolean {
         val name = if (mobile) "Phone call" else "VoIP call"
@@ -749,7 +777,7 @@ class CarAudioController(
             log("$name audio active (${fmt.codec}@${fmt.sampleRate}Hz)")
             var carMic = false
             val caller = SoundLevel(fmt.sampleRate).also { heard = it }
-            val tone = RingingTone(fmt.sampleRate)
+            val ringingTone = if (mobile && CarPhone.call.value?.state == CarCall.State.DIALING) scope.launch { readRingingTone(svc, fmt) } else null
             val silence = PhoneSilence { silent ->
                 log(if (silent) "The phone itself is quiet during the call" else "Nothing came from the call, so the phone may sound again")
                 runCatching { svc.setPhoneSilent(silent) }
@@ -771,7 +799,8 @@ class CarAudioController(
                             else -> false
                         }
                         silence.onSound(buf.any { it != 0.toByte() }, ringing, System.currentTimeMillis())
-                        if (ringing == true && !isAudible(buf, read)) tone.fill(buf)
+                        if (ringing == true) tone.tryReceive().getOrNull()?.let { if (!isAudible(buf, read)) it.copyInto(buf) }
+                        else ringingTone?.cancel()
                     }
                     caller.add(buf.copyOf(read))
                     encoder.encode(buf, 0, read)
@@ -785,6 +814,7 @@ class CarAudioController(
             encoder?.close()
             withContext(NonCancellable) { link.close() }
             runCatching { svc.closeAudioCapture(downlink) }
+            if (mobile) runCatching { svc.closeAudioCapture(CHANNEL_VOIP_DOWNLINK) }
             runCatching {
                 withContext(NonCancellable) {
                     tellCar(phoneHasSound = true, inCall = false)

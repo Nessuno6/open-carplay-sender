@@ -17,6 +17,7 @@ class PhoneSilenceTest {
     @Test
     fun staysQuietHoweverLongItRings() {
         during(40_000, hasSound = false, ringing = true)
+        assertTrue("the tone is still on the phone's side", changes.isEmpty())
         during(10_000, hasSound = true, ringing = false)
         during(30_000, hasSound = false, ringing = false) // the other person muted the call
         assertEquals(listOf(true), changes)
@@ -39,12 +40,5 @@ class PhoneSilenceTest {
         during(5_000, hasSound = true, ringing = null)
         during(20_000, hasSound = false, ringing = null)
         assertEquals(listOf(true), changes)
-    }
-
-    @Test
-    fun theRingingToneComesAndGoes() {
-        val tone = RingingTone(8_000)
-        val loud = (1..500).map { ByteArray(320).also(tone::fill).any { it != 0.toByte() } } // 10 seconds
-        assertEquals(List(50) { true } + List(200) { false } + List(50) { true } + List(200) { false }, loud)
     }
 }

@@ -20,8 +20,8 @@ internal class PhoneSilence(private val silence: (Boolean) -> Unit) {
      */
     fun onSound(hasSound: Boolean, ringing: Boolean?, now: Long) {
         if (!silent) {
-            // While it rings or once someone speaks. Otherwise a call without any sound would go unnoticed.
-            if (!undone && (ringing != null || hasSound)) set(true, now)
+            // Once it is answered or someone speaks. While it rings, the tone is taken from the phone in another way.
+            if (!undone && (ringing == false || hasSound)) set(true, now)
             return
         }
         if (hasSound) {
@@ -48,21 +48,4 @@ internal class PhoneSilence(private val silence: (Boolean) -> Unit) {
         const val SURE_MS = 1_000L
         const val PATIENCE_MS = 6_000L
     }
-}
-
-/** The tone that says it is ringing. The phone plays it itself, so the car would hear nothing. */
-internal class RingingTone(private val sampleRate: Int) {
-    private var at = 0L
-
-    /** Fills 16-bit little-endian mono [pcm] with what comes next: one second of 425 Hz, then four of silence, as in most of Europe. */
-    fun fill(pcm: ByteArray) {
-        for (i in 0 until pcm.size / 2) {
-            val inPeriod = at++ % (sampleRate * 5L)
-            val sample = if (inPeriod < sampleRate) (LOUDNESS * kotlin.math.sin(2 * Math.PI * 425 * inPeriod / sampleRate)).toInt() else 0
-            pcm[i * 2] = sample.toByte()
-            pcm[i * 2 + 1] = (sample shr 8).toByte()
-        }
-    }
-
-    private companion object { const val LOUDNESS = 3_000 }
 }
