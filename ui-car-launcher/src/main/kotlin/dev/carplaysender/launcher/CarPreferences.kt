@@ -22,6 +22,8 @@ data class CarSettings(
     val baseDpi: Int = 200,
     /** Show the taskbar below the apps. Applied when the display starts. */
     val taskbar: Boolean = true,
+    /** Show the greeting, date and optional weather card above music on Home. */
+    val greetingCard: Boolean = true,
     /** Show new messages. Off until the user wants it, because it needs access to all notifications. */
     val messages: Boolean = false,
     val groupMessages: Boolean = true,
@@ -59,6 +61,7 @@ class CarPreferences private constructor(private val prefs: SharedPreferences) {
             hiddenApps = prefs.getStringSet("hidden", null).orEmpty().toSet(),
             baseDpi = prefs.getInt("dpi", 200),
             taskbar = prefs.getBoolean("taskbar", true),
+            greetingCard = prefs.getBoolean("greeting_card", true),
             messages = prefs.getBoolean("messages", false),
             groupMessages = prefs.getBoolean("group_messages", true),
             messagePreview = prefs.getBoolean("message_preview", false),
@@ -79,7 +82,7 @@ class CarPreferences private constructor(private val prefs: SharedPreferences) {
         val next = change(_settings.value)
         _settings.value = next
         prefs.edit().putString("map", next.mapApp).putString("music", next.musicApp)
-            .putStringSet("hidden", next.hiddenApps).putInt("dpi", next.baseDpi).putBoolean("taskbar", next.taskbar)
+            .putStringSet("hidden", next.hiddenApps).putInt("dpi", next.baseDpi).putBoolean("taskbar", next.taskbar).putBoolean("greeting_card", next.greetingCard)
             .putBoolean("messages", next.messages).putBoolean("group_messages", next.groupMessages)
             .putBoolean("message_preview", next.messagePreview).putString("replies", next.replies.joinToString("\n"))
             .putString("combos", next.combos.joinToString("\n") { it.encode() }).putBoolean("assistant_over_apps", next.assistantOverApps)

@@ -103,8 +103,8 @@ private fun Cards(host: CarLauncherHost, state: CarUiState, catalog: AppCatalog?
     if (state.homeMapEmbedded) {
         // The map's card lies left of this window; see CarLayout.homeMapSplit.
         Column(Modifier.fillMaxSize().padding(gap), verticalArrangement = Arrangement.spacedBy(gap)) {
-            BriefCard(Modifier.weight(1f).fillMaxWidth())
-            MusicCard(host, state, musicApp, Modifier.weight(2.15f).fillMaxWidth())
+            if (settings.greetingCard) BriefCard(Modifier.weight(1f).fillMaxWidth())
+            MusicCard(host, state, musicApp, Modifier.weight(if (settings.greetingCard) 2.15f else 1f).fillMaxWidth())
         }
         return
     }
@@ -113,14 +113,14 @@ private fun Cards(host: CarLauncherHost, state: CarUiState, catalog: AppCatalog?
             Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(gap)) {
                 MapCard(host, mapApp, loading = catalog == null, mapApp?.packageName in state.onPhone, Modifier.weight(.61f).fillMaxHeight())
                 Column(Modifier.weight(.39f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(gap)) {
-                    BriefCard(Modifier.weight(1f).fillMaxWidth())
-                    MusicCard(host, state, musicApp, Modifier.weight(2.15f).fillMaxWidth())
+                    if (settings.greetingCard) BriefCard(Modifier.weight(1f).fillMaxWidth())
+                    MusicCard(host, state, musicApp, Modifier.weight(if (settings.greetingCard) 2.15f else 1f).fillMaxWidth())
                 }
             }
         } else {
             Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(gap)) {
                 MapCard(host, mapApp, loading = catalog == null, mapApp?.packageName in state.onPhone, Modifier.weight(1.4f).fillMaxWidth())
-                BriefCard(Modifier.weight(.5f).fillMaxWidth())
+                if (settings.greetingCard) BriefCard(Modifier.weight(.5f).fillMaxWidth())
                 MusicCard(host, state, musicApp, Modifier.weight(1.2f).fillMaxWidth())
             }
         }

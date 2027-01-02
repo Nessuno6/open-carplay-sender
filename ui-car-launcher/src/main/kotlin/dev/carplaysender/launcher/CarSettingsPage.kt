@@ -55,6 +55,11 @@ internal fun CarSettingsPage(host: CarLauncherHost, catalog: AppCatalog?) {
                     preferences.update { it.copy(taskbar = !it.taskbar) }
                 }
             }
+            item(key = "greeting-card") {
+                Tick("Show the greeting card", settings.greetingCard, "Show the greeting, date and weather on Home. When hidden, music fills the space", setting = true) {
+                    preferences.update { it.copy(greetingCard = !it.greetingCard) }
+                }
+            }
             if (assistants.size > 1) item(key = "assistant") {
                 Options("Assistant", assistants.map { it to it.label }, Assistants.choose(assistants, settings.assistant), hint = "Also answers to the voice button of your car") { assistant ->
                     preferences.update { it.copy(assistant = assistant.packageName) }
